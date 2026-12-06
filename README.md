@@ -6,7 +6,7 @@ Your portfolio data is stored only on your own computer (`%APPDATA%\Money Hub\po
 
 ## Install
 
-Download `Money-Hub-Setup-x.y.z.exe` from the [latest release](https://github.com/Nithin0029/money-hub/releases/latest) and run it. After that the app keeps itself up to date.
+Download `Money-Hub-Setup-x.y.z.exe` from the [latest release](https://github.com/Nithin0029/Fund-Tracker/releases/latest) and run it. After that the app keeps itself up to date.
 
 ## How updates work
 

@@ -1,4 +1,4 @@
-// Money Hub — auto-update from GitHub Releases (github.com/Nithin0029/money-hub).
+// Money Hub — auto-update from GitHub Releases (github.com/Nithin0029/Fund-Tracker).
 // Flow: check on launch and every 4 hours -> download quietly -> tell the window -> install on "Restart" or on next quit.
 const { app, ipcMain } = require('electron');
 

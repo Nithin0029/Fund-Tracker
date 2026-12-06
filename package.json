@@ -50,7 +50,7 @@
       {
         "provider": "github",
         "owner": "Nithin0029",
-        "repo": "money-hub",
+        "repo": "Fund-Tracker",
         "releaseType": "release"
       }
     ],
@@ -60,7 +60,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/Nithin0029/money-hub.git"
+    "url": "https://github.com/Nithin0029/Fund-Tracker.git"
   },
   "dependencies": {
     "electron-updater": "^6.3.9"
