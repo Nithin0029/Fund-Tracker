@@ -1,0 +1,323 @@
+// Money Hub — portfolio maths (no DOM, no network). Shared by the app and the Node tests.
+// NAV histories are ascending arrays of [isoDate, nav].
+(function (root) {
+  const DAY = 86400000;
+  const pad = (n) => String(n).padStart(2, '0');
+  const toISO = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const parseISO = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+  const todayISO = () => toISO(new Date());
+  const addDays = (iso, n) => { const d = parseISO(iso); d.setDate(d.getDate() + n); return toISO(d); };
+  const addYears = (iso, n) => { const d = parseISO(iso); d.setFullYear(d.getFullYear() + n); return toISO(d); };
+  const daysBetween = (a, b) => Math.round((parseISO(b) - parseISO(a)) / DAY);
+  const daysInMonth = (y, m) => new Date(y, m + 1, 0).getDate();
+  const round = (n, dp) => Math.round(n * 10 ** dp) / 10 ** dp;
+  const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  const byDate = (a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
+
+  // ---------- NAV lookups ----------
+  function navOnOrAfter(hist, iso) {
+    let lo = 0, hi = hist.length - 1, ans = -1;
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if (hist[mid][0] >= iso) { ans = mid; hi = mid - 1; } else lo = mid + 1; }
+    return ans < 0 ? null : { date: hist[ans][0], nav: hist[ans][1] };
+  }
+  function navOnOrBefore(hist, iso) {
+    let lo = 0, hi = hist.length - 1, ans = -1;
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if (hist[mid][0] <= iso) { ans = mid; lo = mid + 1; } else hi = mid - 1; }
+    return ans < 0 ? null : { date: hist[ans][0], nav: hist[ans][1] };
+  }
+
+  // ---------- SIP engine ----------
+  function sipDueDates(sip, today = todayISO()) {
+    const out = [];
+    const start = parseISO(sip.startDate);
+    const last = sip.endDate && sip.endDate < today ? sip.endDate : today;
+    let y = start.getFullYear(), m = start.getMonth();
+    for (let g = 0; g < 1200; g++) {
+      const due = toISO(new Date(y, m, Math.min(sip.day, daysInMonth(y, m))));
+      if (due > last) break;
+      if (due >= sip.startDate) out.push({ due, key: `${sip.id}:${due.slice(0, 7)}` });
+      if (++m > 11) { m = 0; y++; }
+    }
+    return out;
+  }
+  function nextSipDate(sip, today = todayISO()) {
+    if (sip.endDate) return null;
+    const t = parseISO(today);
+    for (let i = 0; i < 3; i++) {
+      const y = t.getFullYear(), m = t.getMonth() + i;
+      const d = new Date(y, m, 1);
+      const due = toISO(new Date(d.getFullYear(), d.getMonth(), Math.min(sip.day, daysInMonth(d.getFullYear(), d.getMonth()))));
+      if (due > today && due >= sip.startDate) return due;
+    }
+    return null;
+  }
+  function pendingSipTransactions(state, histories, today = todayISO()) {
+    const logged = new Set(state.mfTx.filter((t) => t.sipKey).map((t) => t.sipKey));
+    const created = [];
+    for (const sip of state.sips) {
+      const skipped = new Set(sip.skipped || []);
+      const hist = histories[sip.schemeCode];
+      if (!hist || !hist.length) continue;
+      for (const { due, key } of sipDueDates(sip, today)) {
+        if (logged.has(key) || skipped.has(key)) continue;
+        const nav = navOnOrAfter(hist, due);
+        if (!nav || nav.date > today) continue;
+        created.push({
+          id: uid(), schemeCode: sip.schemeCode, schemeName: sip.schemeName, category: sip.category || '',
+          type: 'buy', date: due, navDate: nav.date, amount: sip.amount, nav: nav.nav,
+          units: round(sip.amount / nav.nav, 3), source: 'sip', sipId: sip.id, sipKey: key,
+        });
+      }
+    }
+    return created;
+  }
+
+  // ---------- returns ----------
+  function xirr(flows) {
+    const f = flows.filter((x) => x.amount !== 0).sort(byDate);
+    if (f.length < 2 || !f.some((x) => x.amount > 0) || !f.some((x) => x.amount < 0)) return null;
+    const t0 = parseISO(f[0].date).getTime();
+    const yrs = f.map((x) => (parseISO(x.date).getTime() - t0) / DAY / 365);
+    if (yrs[yrs.length - 1] < 30 / 365) return null; // under a month the annualised number is meaningless
+    const npv = (r) => f.reduce((s, x, i) => s + x.amount / Math.pow(1 + r, yrs[i]), 0);
+    let lo = -0.9999, hi = 10, flo = npv(lo);
+    if (flo * npv(hi) > 0) return null;
+    for (let i = 0; i < 200; i++) {
+      const mid = (lo + hi) / 2, fm = npv(mid);
+      if (Math.abs(fm) < 1e-7) return mid;
+      if (flo * fm < 0) hi = mid; else { lo = mid; flo = fm; }
+    }
+    return (lo + hi) / 2;
+  }
+  function cagr(hist, years, today = todayISO()) {
+    if (!hist || hist.length < 2) return null;
+    const last = hist[hist.length - 1];
+    const then = navOnOrBefore(hist, addYears(last[0], -years));
+    if (!then || daysBetween(then.date, last[0]) < years * 365 - 10) return null;
+    return Math.pow(last[1] / then.nav, 1 / years) - 1;
+  }
+  function drawdown(hist, days = 365) {
+    if (!hist || hist.length < 2) return null;
+    const from = addDays(hist[hist.length - 1][0], -days);
+    let peak = 0, maxDD = 0;
+    for (const [d, n] of hist) {
+      if (d < from) continue;
+      peak = Math.max(peak, n);
+      maxDD = Math.min(maxDD, n / peak - 1);
+    }
+    return { fromPeak: hist[hist.length - 1][1] / peak - 1, maxDD };
+  }
+
+  // ---------- FIFO lots (how Indian capital-gains tax counts units) ----------
+  function fifo(txs) {
+    const lots = [], realised = [];
+    for (const t of [...txs].sort(byDate)) {
+      if (t.type === 'sell') {
+        let left = t.units;
+        const ppu = t.amount / t.units;
+        while (left > 1e-6 && lots.length) {
+          const lot = lots[0], u = Math.min(left, lot.units);
+          realised.push({ date: t.date, buyDate: lot.date, units: u, cost: u * lot.cpu, proceeds: u * ppu, days: daysBetween(lot.date, t.date) });
+          lot.units -= u; left -= u;
+          if (lot.units <= 1e-6) lots.shift();
+        }
+      } else if (t.units > 0) {
+        lots.push({ date: t.date, units: t.units, cpu: t.amount / t.units });
+      }
+    }
+    return { lots, realised };
+  }
+
+  // ---------- fund categories ----------
+  function bucketOf(category, name = '') {
+    const c = `${category} ${name}`;
+    if (/Debt|Liquid|Gilt|Money Market|Overnight|Duration|Bond|Credit Risk|Banking and PSU|Floater/i.test(category)) return 'Debt';
+    if (/Gold|Silver/i.test(c)) return 'Gold';
+    if (/Hybrid|Arbitrage|Balanced/i.test(category)) return 'Hybrid';
+    if (/Index|ETF/i.test(c)) return 'Index';
+    if (/Small Cap/i.test(category)) return 'Small cap';
+    if (/Large & Mid/i.test(category)) return 'Flexi / multi cap';
+    if (/Mid Cap/i.test(category)) return 'Mid cap';
+    if (/Large Cap/i.test(category)) return 'Large cap';
+    if (/Sectoral|Thematic/i.test(category)) return 'Sector / theme';
+    if (/Flexi|Multi|Focused|Value|Contra|ELSS|Dividend Yield/i.test(category)) return 'Flexi / multi cap';
+    return 'Other';
+  }
+
+  // ---------- holdings ----------
+  function mfHoldings(state, histories = {}, today = todayISO()) {
+    const groups = {};
+    for (const t of state.mfTx) (groups[t.schemeCode] ||= []).push(t);
+    return Object.entries(groups).map(([code, txs]) => {
+      const info = state.cache.nav[code] || {};
+      const first = txs[0];
+      const { lots, realised } = fifo(txs);
+      const units = lots.reduce((s, l) => s + l.units, 0);
+      const cost = lots.reduce((s, l) => s + l.units * l.cpu, 0);
+      const nav = info.nav ?? null;
+      const value = nav != null ? units * nav : cost;
+      const flows = txs.map((t) => ({ date: t.date, amount: t.type === 'sell' ? t.amount : -t.amount }));
+      const ltCut = addDays(today, -365);
+      let ltUnits = 0, ltCost = 0, soonLT = 0;
+      for (const l of lots) {
+        if (l.date <= ltCut) { ltUnits += l.units; ltCost += l.units * l.cpu; }
+        else if (l.date <= addDays(ltCut, 60)) soonLT += l.units;
+      }
+      const category = info.category || first.category || '';
+      return {
+        schemeCode: code, schemeName: info.name || first.schemeName, category, bucket: bucketOf(category, first.schemeName),
+        units: round(units, 3), cost, nav, navDate: info.date || null, prevNav: info.prevNav ?? null,
+        avgNav: units > 0 ? cost / units : 0, value, gain: value - cost, gainPct: cost > 0 ? (value - cost) / cost : 0,
+        dayChange: nav != null && info.prevNav ? units * (nav - info.prevNav) : 0,
+        xirr: xirr([...flows, { date: today, amount: value }]),
+        txCount: txs.length, lots, realised,
+        ltUnits, ltGain: nav != null ? ltUnits * nav - ltCost : 0, stUnits: units - ltUnits,
+        stGain: nav != null ? (units - ltUnits) * nav - (cost - ltCost) : 0, soonLT,
+        firstDate: [...txs].sort(byDate)[0].date,
+      };
+    }).filter((h) => h.units > 0.0005);
+  }
+
+  function stockHoldings(state, today = todayISO()) {
+    return state.stocks.map((s) => {
+      const p = state.cache.prices[s.symbol];
+      const invested = s.qty * s.avgPrice;
+      const price = p ? p.price : null;
+      const value = price != null ? s.qty * price : invested;
+      return {
+        ...s, invested, price, value, gain: value - invested, gainPct: invested > 0 ? (value - invested) / invested : 0,
+        dayChange: p && p.prevClose ? s.qty * (p.price - p.prevClose) : 0,
+        xirr: s.date ? xirr([{ date: s.date, amount: -invested }, { date: today, amount: value }]) : null,
+      };
+    });
+  }
+
+  function otherHoldings(state, today = todayISO()) {
+    return state.others.map((o) => ({
+      ...o, value: o.currentValue, gain: o.currentValue - o.invested,
+      gainPct: o.invested > 0 ? (o.currentValue - o.invested) / o.invested : 0,
+      xirr: o.date ? xirr([{ date: o.date, amount: -o.invested }, { date: today, amount: o.currentValue }]) : null,
+    }));
+  }
+
+  function summary(state, histories = {}, today = todayISO()) {
+    const mf = mfHoldings(state, histories, today), st = stockHoldings(state, today), ot = otherHoldings(state, today);
+    const sum = (a, k) => a.reduce((s, x) => s + (x[k] || 0), 0);
+    const invested = sum(mf, 'cost') + sum(st, 'invested') + sum(ot, 'invested');
+    const value = sum(mf, 'value') + sum(st, 'value') + sum(ot, 'value');
+
+    const buckets = {};
+    const add = (k, v) => { buckets[k] = (buckets[k] || 0) + v; };
+    mf.forEach((h) => add(h.bucket === 'Gold' ? 'Gold' : h.bucket === 'Debt' ? 'Debt funds' : 'Equity funds', h.value));
+    st.forEach((h) => add('Stocks', h.value));
+    ot.forEach((h) => add(h.category || 'Other', h.value));
+
+    const flows = [];
+    state.mfTx.forEach((t) => flows.push({ date: t.date, amount: t.type === 'sell' ? t.amount : -t.amount }));
+    state.stocks.forEach((s) => s.date && flows.push({ date: s.date, amount: -s.qty * s.avgPrice }));
+    state.others.forEach((o) => o.date && flows.push({ date: o.date, amount: -o.invested }));
+    flows.push({ date: today, amount: value });
+
+    return {
+      mf, st, ot, invested, value, gain: value - invested, gainPct: invested > 0 ? (value - invested) / invested : 0,
+      dayChange: sum(mf, 'dayChange') + sum(st, 'dayChange'), xirr: xirr(flows),
+      allocation: Object.entries(buckets).map(([name, v]) => ({ name, value: v })).filter((b) => b.value > 0).sort((a, b) => b.value - a.value),
+      monthlySip: state.sips.filter((s) => !s.endDate).reduce((s, x) => s + x.amount, 0),
+    };
+  }
+
+  // Value vs invested over time for the mutual-fund part (we have daily NAVs for those).
+  function mfSeries(state, histories, today = todayISO()) {
+    const txs = [...state.mfTx].sort(byDate);
+    if (!txs.length) return [];
+    const start = txs[0].date, span = daysBetween(start, today);
+    const step = Math.max(1, Math.round(span / 300));
+    const units = {}, lots = {}, ptr = {};
+    let i = 0, invested = 0;
+    const out = [];
+    const navAt = (code, d) => {
+      const h = histories[code]; if (!h) return null;
+      let p = ptr[code] ?? 0;
+      while (p + 1 < h.length && h[p + 1][0] <= d) p++;
+      ptr[code] = p;
+      return h[p][0] <= d ? h[p][1] : null;
+    };
+    for (let d = start; ; d = addDays(d, step)) {
+      if (d > today) d = today;
+      while (i < txs.length && txs[i].date <= d) {
+        const t = txs[i++], q = (lots[t.schemeCode] ||= []);
+        if (t.type === 'sell') {
+          let left = t.units;
+          while (left > 1e-6 && q.length) { const u = Math.min(left, q[0].units); invested -= u * q[0].cpu; q[0].units -= u; left -= u; if (q[0].units <= 1e-6) q.shift(); }
+          units[t.schemeCode] = (units[t.schemeCode] || 0) - t.units;
+        } else {
+          q.push({ units: t.units, cpu: t.amount / t.units }); invested += t.amount;
+          units[t.schemeCode] = (units[t.schemeCode] || 0) + t.units;
+        }
+      }
+      let value = 0;
+      for (const code in units) {
+        if (units[code] <= 1e-6) continue;
+        const n = navAt(code, d);
+        value += n != null ? units[code] * n : (lots[code] || []).reduce((s, l) => s + l.units * l.cpu, 0);
+      }
+      out.push({ date: d, value, invested });
+      if (d === today) break;
+    }
+    return out;
+  }
+
+  // "What if every rupee had gone into the benchmark index fund on the same days?"
+  function benchmarkCompare(state, benchHist, today = todayISO()) {
+    if (!benchHist || !benchHist.length || !state.mfTx.length) return null;
+    let units = 0;
+    const flows = [];
+    for (const t of [...state.mfTx].sort(byDate)) {
+      const n = navOnOrAfter(benchHist, t.date) || { nav: benchHist[benchHist.length - 1][1] };
+      if (t.type === 'sell') { units -= t.amount / n.nav; flows.push({ date: t.date, amount: t.amount }); }
+      else { units += t.amount / n.nav; flows.push({ date: t.date, amount: -t.amount }); }
+    }
+    const value = Math.max(units, 0) * benchHist[benchHist.length - 1][1];
+    return { value, xirr: xirr([...flows, { date: today, amount: value }]) };
+  }
+
+  // Indian financial year containing `today`.
+  function fyRange(today = todayISO()) {
+    const d = parseISO(today), y = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1;
+    return { start: `${y}-04-01`, end: `${y + 1}-03-31`, label: `FY ${y}-${String(y + 1).slice(2)}` };
+  }
+
+  // SIP future value with optional yearly step-up. Monthly compounding, invested at start of month.
+  function sipFutureValue(monthly, years, annualReturn, stepUp = 0) {
+    const r = Math.pow(1 + annualReturn, 1 / 12) - 1;
+    let fv = 0, invested = 0, amt = monthly;
+    for (let m = 0; m < years * 12; m++) {
+      if (m > 0 && m % 12 === 0) amt *= 1 + stepUp;
+      fv = (fv + amt) * (1 + r); invested += amt;
+    }
+    return { fv, invested };
+  }
+
+  function emptyState() {
+    return { version: 2, mfTx: [], sips: [], stocks: [], others: [], cache: { nav: {}, prices: {} }, settings: { theme: 'light' } };
+  }
+  function migrate(s) {
+    const e = emptyState();
+    if (!s || typeof s !== 'object') return e;
+    return {
+      ...e, ...s, version: 2,
+      mfTx: s.mfTx || [], sips: s.sips || [], stocks: s.stocks || [], others: s.others || [],
+      cache: { nav: s.cache?.nav || {}, prices: s.cache?.prices || {} },
+      settings: { ...e.settings, ...(s.settings || {}) },
+    };
+  }
+
+  const Core = {
+    toISO, parseISO, todayISO, addDays, addYears, daysBetween, uid, round,
+    navOnOrAfter, navOnOrBefore, sipDueDates, nextSipDate, pendingSipTransactions,
+    xirr, cagr, drawdown, fifo, bucketOf, mfHoldings, stockHoldings, otherHoldings, summary,
+    mfSeries, benchmarkCompare, fyRange, sipFutureValue, emptyState, migrate,
+  };
+  if (typeof module !== 'undefined' && module.exports) module.exports = Core;
+  else root.Core = Core;
+})(typeof window !== 'undefined' ? window : globalThis);

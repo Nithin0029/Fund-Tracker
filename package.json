@@ -1,0 +1,68 @@
+{
+  "name": "money-hub",
+  "productName": "Money Hub",
+  "version": "2.1.0",
+  "description": "Personal tracker for mutual funds, SIPs, stocks, gold and other investments",
+  "main": "main.js",
+  "author": "Nithelan Jayakumar",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "test": "node test/core.test.js",
+    "dist": "electron-builder --win nsis",
+    "release": "npm test && npm version patch && git push --follow-tags"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "in.nithelan.moneyhub",
+    "productName": "Money Hub",
+    "files": [
+      "main.js",
+      "preload.js",
+      "index.html",
+      "styles.css",
+      "core.js",
+      "analyzer.js",
+      "app.js",
+      "icon.png",
+      "fonts/**",
+      "updater.js"
+    ],
+    "win": {
+      "icon": "icon.png",
+      "target": [
+        "nsis"
+      ],
+      "artifactName": "Money-Hub-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "runAfterFinish": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "Money Hub",
+      "deleteAppDataOnUninstall": false
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Nithin0029",
+        "repo": "money-hub",
+        "releaseType": "release"
+      }
+    ],
+    "directories": {
+      "output": "dist"
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Nithin0029/money-hub.git"
+  },
+  "dependencies": {
+    "electron-updater": "^6.3.9"
+  }
+}

@@ -1,0 +1,784 @@
+// Money Hub — renderer
+/* global Core, Analyzer */
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+
+let state = Core.emptyState();
+let view = 'dashboard';
+const hist = {};          // schemeCode -> [[date, nav]] (from disk cache / network)
+let schemes = null;       // [[code, name]] full AMFI list for instant search
+let bench = null;         // { code, name, hist }
+const ui = { range: '1Y', navRange: '1Y' };
+
+// ---------- icons ----------
+const ICONS = {
+  dashboard: '<rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/>',
+  funds: '<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>',
+  sips: '<polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>',
+  stocks: '<polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/>',
+  others: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M20 12c0 1.66-3.58 3-8 3s-8-1.34-8-3"/><path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/>',
+  analyzer: '<path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/>',
+  settings: '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>',
+  refresh: '<polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>',
+  edit: '<path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/>',
+  trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4h6v2"/>',
+  pause: '<line x1="9" y1="5" x2="9" y2="19"/><line x1="15" y1="5" x2="15" y2="19"/>',
+  play: '<polygon points="6 4 20 12 6 20 6 4"/>',
+  x: '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
+  plus: '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
+  chev: '<polyline points="9 18 15 12 9 6"/>',
+};
+const icon = (n) => `<svg class="i" viewBox="0 0 24 24">${ICONS[n]}</svg>`;
+
+const NAV = [
+  ['dashboard', 'Overview'], ['funds', 'Mutual funds'], ['sips', 'SIPs'], ['stocks', 'Stocks'],
+  ['others', 'Gold & other'], ['analyzer', 'Analyzer'], ['settings', 'Settings'],
+];
+
+// ---------- formatting ----------
+const inrF = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 });
+const inr = (n) => (n == null || isNaN(n) ? '—' : (n < 0 ? '−₹' : '₹') + inrF.format(Math.abs(Math.round(n))));
+const nav4 = (n) => (n == null ? '—' : '₹' + Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 4 }));
+const pct = (n, dp = 2) => (n == null || isNaN(n) ? '—' : (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(n * 100).toFixed(dp) + '%');
+const signed = (n) => (n == null ? '—' : (n > 0 ? '+' : n < 0 ? '−' : '') + '₹' + inrF.format(Math.abs(Math.round(n))));
+const cls = (n) => (n > 0.004 ? 'pos' : n < -0.004 ? 'neg' : '');
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmtDate = (iso, y = true) => (iso ? Core.parseISO(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', ...(y ? { year: 'numeric' } : {}) }) : '—');
+const short = (n) => String(n || '').replace(/\s*-\s*(Direct|Regular) Plan.*$/i, '').replace(/\s+Fund$/i, '');
+const planOf = (n) => [/direct/i.test(n) ? 'Direct' : /regular/i.test(n) ? 'Regular' : '', /idcw|dividend/i.test(n) ? 'IDCW' : /growth/i.test(n) ? 'Growth' : ''].filter(Boolean).join(' · ');
+function compact(n) {
+  const a = Math.abs(n), s = n < 0 ? '−' : '';
+  if (a >= 1e7) return `${s}₹${(a / 1e7).toFixed(a >= 1e8 ? 0 : 2)}Cr`;
+  if (a >= 1e5) return `${s}₹${(a / 1e5).toFixed(a >= 1e6 ? 1 : 2)}L`;
+  if (a >= 1e3) return `${s}₹${(a / 1e3).toFixed(a >= 1e4 ? 0 : 1)}k`;
+  return `${s}₹${Math.round(a)}`;
+}
+const ordinal = (n) => n + (['th', 'st', 'nd', 'rd'][((n % 100) - 20) % 10] || ['th', 'st', 'nd', 'rd'][n % 100] || 'th');
+
+// ---------- storage & ui helpers ----------
+let saveTimer;
+function save() { clearTimeout(saveTimer); saveTimer = setTimeout(() => window.api.save(state), 150); }
+function toast(msg, err = false) {
+  const t = $('#toast'); t.textContent = msg; t.className = 'toast' + (err ? ' err' : '');
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add('hidden'), err ? 5000 : 2800);
+}
+function confirmBox(text, ok = 'OK', danger = false) {
+  return new Promise((res) => {
+    $('#confirmText').textContent = text;
+    const yes = $('#confirmYes'), no = $('#confirmNo');
+    yes.textContent = ok; yes.className = 'btn ' + (danger ? 'danger' : 'primary');
+    $('#confirm').classList.remove('hidden');
+    const done = (v) => { $('#confirm').classList.add('hidden'); yes.onclick = no.onclick = null; res(v); };
+    yes.onclick = () => done(true); no.onclick = () => done(false);
+    yes.focus();
+  });
+}
+function progress(frac) {
+  const p = $('#progress');
+  if (frac == null) { $('i', p).style.width = '100%'; setTimeout(() => { p.classList.remove('on'); $('i', p).style.width = '0'; }, 350); return; }
+  p.classList.add('on'); $('i', p).style.width = Math.max(4, frac * 100) + '%';
+}
+
+// ---------- theme ----------
+async function applyTheme(t) {
+  state.settings.theme = t;
+  const dark = await window.api.setTheme(t);
+  document.documentElement.dataset.theme = t === 'system' ? (dark ? 'dark' : 'light') : t;
+  $$('#themeSeg button').forEach((b) => b.classList.toggle('on', b.dataset.theme === t));
+}
+window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => state.settings.theme === 'system' && applyTheme('system'));
+
+// ---------- data ----------
+function setNavInfo(code, data) {
+  if (!data || !data.hist?.length) return;
+  hist[code] = data.hist;
+  const h = data.hist, last = h[h.length - 1], prev = h[h.length - 2];
+  state.cache.nav[code] = { nav: last[1], date: last[0], prevNav: prev ? prev[1] : null, name: data.meta?.name, category: data.meta?.category || '', fetchedAt: data.fetchedAt };
+}
+const allCodes = () => [...new Set([...state.mfTx.map((t) => t.schemeCode), ...state.sips.map((s) => s.schemeCode)])];
+
+async function loadCachedHistories() {
+  const codes = allCodes();
+  if (state.settings.benchCode) codes.push(state.settings.benchCode);
+  const res = await Promise.all(codes.map((c) => window.api.navHistory(c, { cacheOnly: true }).catch(() => null)));
+  res.forEach((d, i) => {
+    if (!d) return;
+    if (codes[i] === state.settings.benchCode) bench = { code: d.code, name: d.meta?.name, hist: d.hist };
+    else setNavInfo(codes[i], d);
+  });
+}
+
+async function pool(items, n, fn) {
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (i < items.length) { const k = i++; await fn(items[k], k); } }));
+}
+
+let refreshing = false;
+async function refreshAll({ quiet = false, force = false } = {}) {
+  if (refreshing) return;
+  refreshing = true;
+  const btn = $('#refreshBtn'); btn.classList.add('spin');
+  const codes = allCodes(), syms = [...new Set(state.stocks.map((s) => s.symbol))];
+  const total = codes.length + syms.length + 1;
+  let done = 0, errors = [];
+  const tick = () => progress(++done / total);
+  progress(0.02);
+  await pool(codes, 5, async (c) => {
+    try { setNavInfo(c, await window.api.navHistory(c, { force })); } catch (e) { errors.push(e.message); }
+    tick();
+  });
+  const added = Core.pendingSipTransactions(state, hist);
+  if (added.length) state.mfTx.push(...added);
+  await pool(syms, 5, async (s) => { try { await fetchStock(s); } catch (e) { errors.push(s + ': ' + e.message); } tick(); });
+  await loadBenchmark().catch(() => {}); tick();
+  state.settings.lastRefresh = Date.now();
+  save(); progress(null);
+  refreshing = false; btn.classList.remove('spin');
+  render();
+  if (errors.length) toast(`Couldn't update ${errors.length} item${errors.length > 1 ? 's' : ''}. Showing saved prices. Check your internet.`, true);
+  else if (added.length) toast(`Added ${added.length} SIP instalment${added.length > 1 ? 's' : ''}`);
+  else if (!quiet) toast('Prices are up to date');
+}
+
+async function fetchStock(symbol) {
+  const res = await window.api.getJSON(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=1d&interval=1d`);
+  const meta = res?.chart?.result?.[0]?.meta;
+  if (!meta || meta.regularMarketPrice == null) throw new Error('not found');
+  state.cache.prices[symbol] = { price: meta.regularMarketPrice, prevClose: meta.previousClose ?? meta.chartPreviousClose ?? null, name: meta.longName || meta.shortName || symbol, fetchedAt: Date.now() };
+}
+
+async function loadSchemes() {
+  if (schemes) return schemes;
+  schemes = await window.api.schemes();
+  return schemes;
+}
+async function loadBenchmark() {
+  if (!state.settings.benchCode) {
+    const list = await loadSchemes();
+    const m = list.find(([, n]) => /^UTI Nifty 50 Index Fund.*Direct.*Growth/i.test(n)) || list.find(([, n]) => /Nifty 50 Index Fund.*Direct.*Growth/i.test(n));
+    if (!m) return;
+    state.settings.benchCode = m[0];
+  }
+  const d = await window.api.navHistory(state.settings.benchCode);
+  bench = { code: d.code, name: d.meta?.name, hist: d.hist };
+}
+async function ensureHist(code) {
+  if (hist[code]) return hist[code];
+  setNavInfo(code, await window.api.navHistory(code));
+  return hist[code];
+}
+
+// ---------- charts ----------
+function niceTicks(min, max, count = 4) {
+  if (max === min) { max = min + 1; }
+  const raw = (max - min) / count, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw);
+  const lo = Math.floor(min / step) * step, hi = Math.ceil(max / step) * step;
+  const out = []; for (let v = lo; v <= hi + step / 2; v += step) out.push(v);
+  return out;
+}
+// series: [{key,label,color,dash,fill}], rows: [{date, [key]: number}]
+function lineChart(el, rows, series, { height = 260, fmt = compact, tipFmt = inr } = {}) {
+  if (!rows.length) { el.innerHTML = '<div class="empty">No data yet</div>'; return; }
+  const W = Math.max(320, el.clientWidth), H = height, L = 58, R = 8, T = 10, B = 26;
+  const vals = rows.flatMap((r) => series.map((s) => r[s.key]).filter((v) => v != null));
+  let min = Math.min(...vals), max = Math.max(...vals);
+  const pad = (max - min) * 0.08 || max * 0.05 || 1; min -= pad; max += pad;
+  if (min < 0 && Math.min(...vals) >= 0) min = 0;
+  const ticks = niceTicks(min, max); min = ticks[0]; max = ticks[ticks.length - 1];
+  const t0 = Core.parseISO(rows[0].date).getTime(), t1 = Core.parseISO(rows[rows.length - 1].date).getTime() || t0 + 1;
+  const x = (d) => L + ((Core.parseISO(d).getTime() - t0) / Math.max(1, t1 - t0)) * (W - L - R);
+  const y = (v) => T + (1 - (v - min) / (max - min)) * (H - T - B);
+  let svg = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`;
+  ticks.forEach((v) => { svg += `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text x="${L - 10}" y="${y(v) + 4}" text-anchor="end">${fmt(v)}</text>`; });
+  const spanDays = (t1 - t0) / 864e5, nx = Math.min(6, rows.length);
+  for (let i = 0; i < nx; i++) {
+    const r = rows[Math.round((i / Math.max(1, nx - 1)) * (rows.length - 1))];
+    const d = Core.parseISO(r.date);
+    const lab = spanDays > 400 ? d.toLocaleDateString('en-IN', { month: 'short', year: '2-digit' }) : d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+    svg += `<text x="${x(r.date)}" y="${H - 6}" text-anchor="${i === 0 ? 'start' : i === nx - 1 ? 'end' : 'middle'}">${lab}</text>`;
+  }
+  for (const s of series) {
+    const pts = rows.filter((r) => r[s.key] != null).map((r) => `${x(r.date).toFixed(1)},${y(r[s.key]).toFixed(1)}`);
+    if (!pts.length) continue;
+    if (s.fill) svg += `<path d="M${pts[0].split(',')[0]},${y(min)} L${pts.join(' L')} L${pts[pts.length - 1].split(',')[0]},${y(min)} Z" fill="var(--chart-fill)"/>`;
+    svg += `<path d="M${pts.join(' L')}" fill="none" stroke="${s.color}" stroke-width="${s.dash ? 1.4 : 1.8}" ${s.dash ? 'stroke-dasharray="4 4"' : ''} stroke-linejoin="round"/>`;
+  }
+  svg += `<line id="hx" x1="0" x2="0" y1="${T}" y2="${H - B}" stroke="var(--line-strong)" visibility="hidden"/>`;
+  series.forEach((s, i) => { svg += `<circle id="hd${i}" r="3.5" fill="var(--surface)" stroke="${s.color}" stroke-width="1.8" visibility="hidden"/>`; });
+  svg += `<rect x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent" id="hov"/></svg><div class="tip"></div>`;
+  el.innerHTML = svg;
+  const tip = $('.tip', el), hx = $('#hx', el), dots = series.map((_, i) => $('#hd' + i, el));
+  const xs = rows.map((r) => x(r.date));
+  $('#hov', el).addEventListener('mousemove', (e) => {
+    const bx = e.offsetX;
+    let lo = 0, hi = xs.length - 1;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (xs[m] < bx) lo = m; else hi = m; }
+    const i = Math.abs(xs[lo] - bx) < Math.abs(xs[hi] - bx) ? lo : hi, r = rows[i];
+    hx.setAttribute('x1', xs[i]); hx.setAttribute('x2', xs[i]); hx.setAttribute('visibility', 'visible');
+    let topY = H;
+    series.forEach((s, k) => {
+      if (r[s.key] == null) return dots[k].setAttribute('visibility', 'hidden');
+      dots[k].setAttribute('cx', xs[i]); dots[k].setAttribute('cy', y(r[s.key])); dots[k].setAttribute('visibility', 'visible');
+      topY = Math.min(topY, y(r[s.key]));
+    });
+    tip.innerHTML = `<div class="d">${fmtDate(r.date)}</div>` + series.filter((s) => r[s.key] != null).map((s) => `<div><span class="sw" style="background:${s.color}"></span>${s.label} <b>${tipFmt(r[s.key])}</b></div>`).join('');
+    tip.style.left = Math.min(Math.max(xs[i], 90), W - 90) + 'px'; tip.style.top = Math.max(topY - 10, 46) + 'px'; tip.classList.add('on');
+  });
+  $('#hov', el).addEventListener('mouseleave', () => { tip.classList.remove('on'); hx.setAttribute('visibility', 'hidden'); dots.forEach((d) => d.setAttribute('visibility', 'hidden')); });
+}
+const SEG = ['var(--seg-1)', 'var(--seg-2)', 'var(--seg-3)', 'var(--seg-4)', 'var(--seg-5)', 'var(--seg-6)', 'var(--seg-7)'];
+function allocation(items) {
+  const total = items.reduce((s, x) => s + x.value, 0);
+  if (!total) return '<div class="empty">Your mix shows up here once you add investments.</div>';
+  return `<div class="stack">${items.map((it, i) => `<i style="width:${(it.value / total) * 100}%;background:${SEG[i % SEG.length]}" title="${esc(it.name)}"></i>`).join('')}</div>
+    <div class="alloc-list">${items.map((it, i) => `<div class="r"><span class="sw" style="background:${SEG[i % SEG.length]}"></span>${esc(it.name)}<span class="p">${((it.value / total) * 100).toFixed(1)}%</span><span class="val">${inr(it.value)}</span></div>`).join('')}</div>`;
+}
+const rangeFrom = (r) => ({ '3M': Core.addDays(Core.todayISO(), -91), '6M': Core.addDays(Core.todayISO(), -182), '1Y': Core.addYears(Core.todayISO(), -1), '3Y': Core.addYears(Core.todayISO(), -3), '5Y': Core.addYears(Core.todayISO(), -5), All: '0000' }[r]);
+const segHTML = (opts, cur, attr) => `<div class="seg">${opts.map((o) => `<button class="${o === cur ? 'on' : ''}" ${attr}="${o}">${o}</button>`).join('')}</div>`;
+
+// ---------- render ----------
+let lastSum = null;
+function render() {
+  const counts = { funds: Core.mfHoldings(state, hist).length, sips: state.sips.filter((s) => !s.endDate).length, stocks: state.stocks.length, others: state.others.length };
+  $('#nav').innerHTML = NAV.map(([k, label]) => `<button data-view="${k}" class="${k === view ? 'active' : ''}">${icon(k)}${label}${counts[k] ? `<span class="count">${counts[k]}</span>` : ''}</button>`).join('');
+  $$('#nav button').forEach((b) => (b.onclick = () => { view = b.dataset.view; render(); $('#main').scrollTop = 0; }));
+  const lr = state.settings.lastRefresh;
+  $('#lastRefresh').textContent = lr ? 'Updated ' + new Date(lr).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : 'Not updated yet';
+  lastSum = Core.summary(state, hist);
+  const main = $('#main');
+  main.innerHTML = `<div class="wrap">${VIEWS[view]()}</div>`;
+  bind(main);
+  AFTER[view]?.(main);
+}
+
+const VIEWS = {
+  dashboard() {
+    const s = lastSum;
+    const holdings = [
+      ...s.mf.map((h) => ({ id: h.schemeCode, kind: 'mf', name: short(h.schemeName), type: h.bucket, inv: h.cost, val: h.value, gain: h.gain, gp: h.gainPct, x: h.xirr })),
+      ...s.st.map((h) => ({ name: h.name || h.symbol, type: 'Stock', inv: h.invested, val: h.value, gain: h.gain, gp: h.gainPct, x: h.xirr })),
+      ...s.ot.map((h) => ({ name: h.name, type: h.category, inv: h.invested, val: h.value, gain: h.gain, gp: h.gainPct, x: h.xirr })),
+    ].sort((a, b) => b.val - a.val);
+    if (!holdings.length) return `
+      <div class="head"><div><h1>Overview</h1><div class="sub">${new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })}</div></div></div>
+      <div class="panel"><div class="empty" style="padding:48px 0">
+        <div style="font-size:16px;color:var(--ink);font-weight:500">Start with your SIPs</div>
+        <div style="margin-top:6px">Add each SIP with the date of its first instalment. Every past month is filled in for you.</div>
+        <button class="btn primary" data-act="add-sip">${icon('plus')}Add a SIP</button></div></div>`;
+    const upcoming = state.sips.map((x) => ({ ...x, next: Core.nextSipDate(x) })).filter((x) => x.next).sort((a, b) => (a.next < b.next ? -1 : 1));
+    const an = Analyzer.analyze({ state, sum: s, histories: hist, bench });
+    return `
+    <div class="head"><div><h1>Overview</h1><div class="sub">${new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })}</div></div>
+      <div class="actions"><button class="btn" data-act="add-mf">${icon('plus')}Purchase</button><button class="btn primary" data-act="add-sip">${icon('plus')}New SIP</button></div></div>
+    <div class="hero">
+      <div class="main-val"><div class="k">Current value</div><div class="v">${inr(s.value)}</div>
+        <div class="s ${cls(s.dayChange)}">${s.dayChange ? `${signed(s.dayChange)} today` : '<span class="muted">No change today</span>'}</div></div>
+      <div><div class="k">Invested</div><div class="v">${inr(s.invested)}</div><div class="s muted">${s.monthlySip ? inr(s.monthlySip) + ' a month in SIPs' : 'No active SIPs'}</div></div>
+      <div><div class="k">Total gain</div><div class="v ${cls(s.gain)}">${signed(s.gain)}</div><div class="s ${cls(s.gain)}">${pct(s.gainPct)}</div></div>
+      <div><div class="k">Yearly return (XIRR)</div><div class="v ${cls(s.xirr)}">${s.xirr == null ? '—' : pct(s.xirr, 1)}</div><div class="s muted">All investments</div></div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h2>Mutual funds over time</h2>
+        <div style="display:flex;gap:18px;align-items:center"><div class="legend-inline"><span style="--c:var(--chart-1)">Value</span><span class="dash" style="--c:var(--chart-2)">Invested</span></div>
+        ${segHTML(['3M', '6M', '1Y', '3Y', 'All'], ui.range, 'data-range')}</div></div>
+      <div class="chart" id="growthChart"></div>
+    </div>
+    <div class="row two">
+      <div class="panel"><div class="panel-head"><h2>Holdings</h2><span class="note">${holdings.length} total</span></div>
+        <table><thead><tr><th>Name</th><th>Invested</th><th>Value</th><th>Gain</th><th>XIRR</th></tr></thead><tbody>
+        ${holdings.map((r) => `<tr class="${r.kind ? 'click' : ''}" ${r.kind ? `data-fund="${r.id}"` : ''}><td><div class="name">${esc(r.name)}</div><div class="meta">${esc(r.type)}</div></td><td>${inr(r.inv)}</td><td>${inr(r.val)}</td>
+          <td class="${cls(r.gain)}">${signed(r.gain)}<div class="small">${pct(r.gp)}</div></td><td class="${cls(r.x)}">${r.x == null ? '—' : pct(r.x, 1)}</td></tr>`).join('')}
+        </tbody></table></div>
+      <div class="col">
+        <div class="panel"><div class="panel-head"><h2>Where your money is</h2></div>${allocation(s.allocation)}</div>
+        <div class="panel"><div class="panel-head"><h2>Next SIP dates</h2></div>
+          <div class="list">${upcoming.map((u) => `<div class="r"><div><div>${esc(short(u.schemeName))}</div><div class="small muted">${fmtDate(u.next)} · in ${Core.daysBetween(Core.todayISO(), u.next)} days</div></div><div>${inr(u.amount)}</div></div>`).join('') || '<div class="muted">No active SIPs</div>'}</div></div>
+      </div>
+    </div>
+    <div class="panel"><div class="panel-head"><h2>From the analyzer</h2><button class="link" data-go="analyzer">See all ${an.checks.length}</button></div>
+      <div class="checks cols">${an.checks.slice(0, 4).map(checkHTML).join('') || '<div class="muted">Nothing to flag right now.</div>'}</div></div>`;
+  },
+
+  funds() {
+    const hs = [...lastSum.mf].sort((a, b) => b.value - a.value);
+    const t = hs.reduce((a, h) => ({ c: a.c + h.cost, v: a.v + h.value, d: a.d + h.dayChange }), { c: 0, v: 0, d: 0 });
+    return `
+    <div class="head"><div><h1>Mutual funds</h1><div class="sub">${hs.length} fund${hs.length === 1 ? '' : 's'} · ${inr(t.v)} · <span class="${cls(t.v - t.c)}">${signed(t.v - t.c)}</span></div></div>
+      <div class="actions"><button class="btn" data-act="add-mf" data-type="sell">Redeem</button><button class="btn primary" data-act="add-mf" data-type="buy">${icon('plus')}Purchase</button></div></div>
+    <div class="panel">${hs.length ? `<table><thead><tr><th>Fund</th><th>Units</th><th>Avg cost</th><th>NAV</th><th>Invested</th><th>Value</th><th>Gain</th><th>Today</th><th>XIRR</th></tr></thead><tbody>
+    ${hs.map((h) => `<tr class="click" data-fund="${h.schemeCode}">
+      <td><div class="name">${esc(short(h.schemeName))}</div><div class="meta">${esc(h.bucket)} · ${esc(planOf(h.schemeName))}</div></td>
+      <td>${h.units.toFixed(3)}</td><td>${nav4(h.avgNav.toFixed(2))}</td><td>${nav4(h.nav)}<div class="meta">${fmtDate(h.navDate, false)}</div></td>
+      <td>${inr(h.cost)}</td><td>${inr(h.value)}</td><td class="${cls(h.gain)}">${signed(h.gain)}<div class="small">${pct(h.gainPct)}</div></td>
+      <td class="${cls(h.dayChange)}">${h.dayChange ? signed(h.dayChange) : '—'}</td><td class="${cls(h.xirr)}">${h.xirr == null ? '—' : pct(h.xirr, 1)}</td></tr>`).join('')}
+    </tbody></table>` : `<div class="empty">No funds yet.<br><button class="btn primary" data-act="add-sip">${icon('plus')}Add a SIP</button></div>`}</div>`;
+  },
+
+  sips() {
+    const counts = {};
+    state.mfTx.forEach((t) => { if (t.sipId) counts[t.sipId] = (counts[t.sipId] || 0) + 1; });
+    const active = state.sips.filter((x) => !x.endDate).reduce((a, x) => a + x.amount, 0);
+    return `
+    <div class="head"><div><h1>SIPs</h1><div class="sub">${inr(active)} a month · instalments are added automatically at that day's NAV</div></div>
+      <div class="actions"><button class="btn primary" data-act="add-sip">${icon('plus')}New SIP</button></div></div>
+    <div class="panel">${state.sips.length ? `<table><thead><tr><th>Fund</th><th>Amount</th><th>Date</th><th>Since</th><th>Paid</th><th>Next</th><th>Status</th><th></th></tr></thead><tbody>
+    ${state.sips.map((s) => `<tr>
+      <td><div class="name">${esc(short(s.schemeName))}</div><div class="meta">${esc(planOf(s.schemeName))}</div></td>
+      <td>${inr(s.amount)}</td><td>${ordinal(s.day)}</td><td>${fmtDate(s.startDate)}</td><td>${counts[s.id] || 0}</td><td>${s.endDate ? '—' : fmtDate(Core.nextSipDate(s), false)}</td>
+      <td>${s.endDate ? `<span class="tag warn">Paused</span>` : '<span class="tag pos">Active</span>'}</td>
+      <td><div class="row-actions">
+        <button class="icon-btn" data-act="edit-sip" data-id="${s.id}" title="Edit">${icon('edit')}</button>
+        <button class="icon-btn" data-act="toggle-sip" data-id="${s.id}" title="${s.endDate ? 'Resume' : 'Pause'}">${icon(s.endDate ? 'play' : 'pause')}</button>
+        <button class="icon-btn" data-act="del-sip" data-id="${s.id}" title="Delete">${icon('trash')}</button></div></td></tr>`).join('')}
+    </tbody></table>` : `<div class="empty">No SIPs yet.<br><button class="btn primary" data-act="add-sip">${icon('plus')}Add a SIP</button></div>`}</div>`;
+  },
+
+  stocks() {
+    const hs = lastSum.st;
+    return `
+    <div class="head"><div><h1>Stocks</h1><div class="sub">NSE and BSE prices, delayed about 15 minutes</div></div>
+      <div class="actions"><button class="btn primary" data-act="add-stock">${icon('plus')}Add stock</button></div></div>
+    <div class="panel">${hs.length ? `<table><thead><tr><th>Stock</th><th>Qty</th><th>Avg price</th><th>Price</th><th>Invested</th><th>Value</th><th>Gain</th><th>Today</th><th></th></tr></thead><tbody>
+    ${hs.map((h) => `<tr><td><div class="name">${esc(h.name || h.symbol)}</div><div class="meta">${esc(h.symbol.replace('.NS', ' · NSE').replace('.BO', ' · BSE'))}</div></td>
+      <td>${h.qty}</td><td>${nav4(h.avgPrice)}</td><td>${nav4(h.price)}</td><td>${inr(h.invested)}</td><td>${inr(h.value)}</td>
+      <td class="${cls(h.gain)}">${signed(h.gain)}<div class="small">${pct(h.gainPct)}</div></td><td class="${cls(h.dayChange)}">${h.dayChange ? signed(h.dayChange) : '—'}</td>
+      <td><div class="row-actions"><button class="icon-btn" data-act="edit-stock" data-id="${h.id}">${icon('edit')}</button><button class="icon-btn" data-act="del-stock" data-id="${h.id}">${icon('trash')}</button></div></td></tr>`).join('')}
+    </tbody></table>` : '<div class="empty">No stocks added.</div>'}</div>`;
+  },
+
+  others() {
+    const hs = lastSum.ot;
+    return `
+    <div class="head"><div><h1>Gold & other</h1><div class="sub">Gold, FDs, bonds, PPF, crypto. Update the value whenever you check it.</div></div>
+      <div class="actions"><button class="btn primary" data-act="add-other">${icon('plus')}Add</button></div></div>
+    <div class="panel">${hs.length ? `<table><thead><tr><th>Name</th><th>Since</th><th>Invested</th><th>Value</th><th>Gain</th><th>XIRR</th><th></th></tr></thead><tbody>
+    ${hs.map((h) => `<tr><td><div class="name">${esc(h.name)}</div><div class="meta">${esc(h.category)}${h.notes ? ' · ' + esc(h.notes) : ''}</div></td>
+      <td>${fmtDate(h.date)}</td><td>${inr(h.invested)}</td><td>${inr(h.value)}<div class="meta">checked ${fmtDate(h.updatedAt, false)}</div></td>
+      <td class="${cls(h.gain)}">${signed(h.gain)}<div class="small">${pct(h.gainPct)}</div></td><td class="${cls(h.xirr)}">${h.xirr == null ? '—' : pct(h.xirr, 1)}</td>
+      <td><div class="row-actions"><button class="icon-btn" data-act="edit-other" data-id="${h.id}" title="Update value">${icon('edit')}</button><button class="icon-btn" data-act="del-other" data-id="${h.id}">${icon('trash')}</button></div></td></tr>`).join('')}
+    </tbody></table>` : '<div class="empty">Nothing added yet.</div>'}</div>`;
+  },
+
+  analyzer() {
+    const s = lastSum;
+    const an = Analyzer.analyze({ state, sum: s, histories: hist, bench });
+    const mfVal = s.mf.reduce((a, h) => a + h.value, 0);
+    const bc = an.benchCompare, mx = bc ? Math.max(mfVal, bc.value, 1) : 1;
+    const t = an.tax;
+    const g = state.settings.goal || { monthly: s.monthlySip || 5000, years: 10, ret: 12, step: 10 };
+    return `
+    <div class="head"><div><h1>Analyzer</h1><div class="sub">Checks your portfolio against simple rules, the Nifty 50 and this year's tax limits</div></div></div>
+    <div class="row two">
+      <div class="panel"><div class="panel-head"><h2>Findings</h2><span class="note">${an.checks.length} item${an.checks.length === 1 ? '' : 's'}</span></div>
+        <div class="checks">${an.checks.map(checkHTML).join('') || '<div class="muted">Add a few investments to get findings.</div>'}</div></div>
+      <div class="panel"><div class="panel-head"><h2>Your funds vs the Nifty 50</h2></div>
+        ${bc ? `<div class="versus">
+          <div><div class="lab"><span>Your mutual funds</span><b>${inr(mfVal)}</b></div><div class="bar" style="width:${(mfVal / mx) * 100}%"></div></div>
+          <div><div class="lab"><span>Same money in a Nifty 50 index fund</span><b>${inr(bc.value)}</b></div><div class="bar b" style="width:${(bc.value / mx) * 100}%"></div></div>
+        </div><p class="small muted" style="margin:14px 0 0">Every purchase and SIP instalment replayed into ${esc(short(bench?.name || 'a Nifty 50 index fund'))} on the same dates. Index XIRR ${bc.xirr == null ? '—' : pct(bc.xirr, 1)}.</p>`
+        : '<div class="muted">Needs an internet connection once to download the index history.</div>'}
+      </div>
+    </div>
+    <div class="panel"><div class="panel-head"><h2>Fund returns</h2><span class="note">Fund NAV growth per year, not your own return</span></div>
+      ${an.funds.length ? `<table><thead><tr><th>Fund</th><th>Your XIRR</th><th>1 year</th><th>3 years</th><th>5 years</th><th>From 1Y high</th><th>Worst fall (1Y)</th></tr></thead><tbody>
+      ${an.funds.map((f) => `<tr class="click" data-fund="${f.schemeCode}"><td><div class="name">${esc(short(f.schemeName))}</div><div class="meta">${esc(f.bucket)}</div></td>
+        <td class="${cls(f.xirr)}">${pct(f.xirr, 1)}</td><td class="${cls(f.r1)}">${pct(f.r1, 1)}</td><td class="${cls(f.r3)}">${pct(f.r3, 1)}</td><td class="${cls(f.r5)}">${pct(f.r5, 1)}</td>
+        <td class="${cls(f.dd?.fromPeak)}">${pct(f.dd?.fromPeak, 1)}</td><td class="${cls(f.dd?.maxDD)}">${pct(f.dd?.maxDD, 1)}</td></tr>`).join('')}
+      ${an.bench1 != null ? `<tr><td><div class="name muted">Nifty 50 index fund</div><div class="meta">Benchmark</div></td><td></td><td class="muted">${pct(an.bench1, 1)}</td><td class="muted">${pct(an.bench3, 1)}</td><td class="muted">${pct(Core.cagr(bench.hist, 5), 1)}</td><td class="muted">${pct(Core.drawdown(bench.hist)?.fromPeak, 1)}</td><td class="muted">${pct(Core.drawdown(bench.hist)?.maxDD, 1)}</td></tr>` : ''}
+      </tbody></table>` : '<div class="muted">No funds yet.</div>'}
+    </div>
+    <div class="row half">
+      <div class="panel"><div class="panel-head"><h2>Tax · ${t.fy.label}</h2><span class="note">Equity funds, FIFO</span></div>
+        <div class="kv">
+          <div class="k">Long-term gains booked this year</div><div class="v">${inr(t.realisedLT)}</div>
+          <div class="k">Short-term gains booked this year</div><div class="v">${inr(t.realisedST)}</div>
+          <div class="sep"></div>
+          <div class="k">Unbooked long-term gains (held over 1 year)</div><div class="v ${cls(t.unrealLT)}">${inr(t.unrealLT)}</div>
+          <div class="k">Unbooked short-term gains</div><div class="v ${cls(t.unrealST)}">${inr(t.unrealST)}</div>
+          <div class="sep"></div>
+          <div class="k">Tax-free long-term limit left</div><div class="v">${inr(t.room)}</div>
+          <div class="k"><b>Gains you could book tax-free now</b></div><div class="v"><b>${inr(t.harvest)}</b></div>
+          <div class="k">Rough tax if you sold everything today</div><div class="v">${inr(t.estTaxIfSoldAll)}</div>
+        </div>
+        <p class="small muted" style="margin:14px 0 0">Long-term: held over 12 months, 12.5% above ₹1.25 lakh a year. Short-term: 20%. Most equity funds also charge about 1% exit load on units sold within a year. Cess and surcharge not included.</p>
+      </div>
+      <div class="panel"><div class="panel-head"><h2>SIP planner</h2></div>
+        <div class="form calc">
+          <label>Monthly (₹)<input type="number" id="gMonthly" value="${g.monthly}" min="0" step="500"></label>
+          <label>Years<input type="number" id="gYears" value="${g.years}" min="1" max="40"></label>
+          <label>Return %<input type="number" id="gRet" value="${g.ret}" min="0" max="30" step="0.5"></label>
+          <label>Yearly step-up %<input type="number" id="gStep" value="${g.step}" min="0" max="50"></label>
+        </div>
+        <div id="gOut"></div>
+        <p class="small muted" style="margin:12px 0 0">Your actual portfolio XIRR is ${s.xirr == null ? 'not available yet' : pct(s.xirr, 1)}. Long-run equity returns in India have often been around 10–13% a year, but nothing is guaranteed.</p>
+      </div>
+    </div>
+    <p class="disclaimer">These findings come from fixed rules applied to your own data. They are information, not investment advice. For big decisions, talk to a SEBI-registered investment adviser.</p>`;
+  },
+
+  settings() {
+    return `
+    <div class="head"><div><h1>Settings</h1></div></div>
+    <div class="panel" style="max-width:720px"><div class="panel-head"><h2>Backup</h2></div>
+      <p class="muted" style="margin-top:0">Your data lives only on this laptop. Export a backup now and then to Google Drive or a pen drive.</p>
+      <div class="actions"><button class="btn primary" data-act="export">Export backup</button><button class="btn" data-act="import">Import backup</button><button class="btn" data-act="open-folder">Open data folder</button></div></div>
+    <div class="panel" style="max-width:720px"><div class="panel-head"><h2>Updates</h2><span class="note" id="verNote"></span></div>
+      <p class="muted" style="margin-top:0" id="updText">Checking…</p>
+      <div class="actions"><button class="btn" data-act="check-update">Check for updates</button><button class="btn primary hidden" data-act="install-update" id="updInstall">Restart and update</button></div></div>
+    <div class="panel" style="max-width:720px"><div class="panel-head"><h2>Prices</h2></div>
+      <p class="muted" style="margin-top:0">Fund NAVs come from AMFI (via mfapi.in) and are published each evening on working days. Full histories are saved on disk, so after the first download only the latest NAV is fetched. Stock prices come from Yahoo Finance.</p>
+      <div class="actions"><button class="btn" data-act="force-refresh">Re-download all fund histories</button></div></div>
+    <div class="panel" style="max-width:720px"><div class="panel-head"><h2>Reset</h2></div>
+      <p class="muted" style="margin-top:0">Removes every holding, SIP and transaction from this app.</p>
+      <button class="btn danger" data-act="reset">Delete all data</button></div>`;
+  },
+};
+
+const checkHTML = (c) => `<div class="check ${c.level}"><div><div class="t">${esc(c.title)}</div><div class="b">${esc(c.body)}</div></div></div>`;
+
+const AFTER = {
+  settings() { window.api.updateState().then(paintUpdate); },
+  dashboard(main) {
+    const el = $('#growthChart', main); if (!el) return;
+    const from = rangeFrom(ui.range);
+    const rows = Core.mfSeries(state, hist).filter((r) => r.date >= from);
+    lineChart(el, rows, [{ key: 'value', label: 'Value', color: 'var(--chart-1)', fill: true }, { key: 'invested', label: 'Invested', color: 'var(--chart-2)', dash: true }]);
+  },
+  analyzer(main) {
+    const ids = ['gMonthly', 'gYears', 'gRet', 'gStep'];
+    const calc = () => {
+      const [m, y, r, st] = ids.map((id) => parseFloat($('#' + id, main).value) || 0);
+      state.settings.goal = { monthly: m, years: y, ret: r, step: st }; save();
+      const a = Core.sipFutureValue(m, Math.min(y, 40), r / 100, st / 100), b = Core.sipFutureValue(m, Math.min(y, 40), r / 100, 0);
+      $('#gOut', main).innerHTML = `<div class="calc-out"><div><div class="small muted">Estimated value</div><div class="big">${compact(a.fv)}</div></div>
+        <div><div class="small muted">You put in</div><div style="font-size:18px">${compact(a.invested)}</div></div>
+        <div><div class="small muted">Growth</div><div style="font-size:18px" class="pos">${compact(a.fv - a.invested)}</div></div></div>
+        ${st > 0 ? `<p class="small muted" style="margin:10px 0 0">Without the step-up: ${compact(b.fv)}. The ${st}% yearly increase adds ${compact(a.fv - b.fv)}.</p>` : ''}`;
+    };
+    ids.forEach((id) => $('#' + id, main).addEventListener('input', calc));
+    calc();
+  },
+};
+
+function bind(root) {
+  $$('[data-act]', root).forEach((b) => (b.onclick = (e) => { e.stopPropagation(); act(b.dataset.act, b.dataset); }));
+  $$('[data-go]', root).forEach((b) => (b.onclick = () => { view = b.dataset.go; render(); }));
+  $$('[data-fund]', root).forEach((r) => (r.onclick = () => fundDetail(r.dataset.fund)));
+  $$('[data-range]', root).forEach((b) => (b.onclick = () => { ui.range = b.dataset.range; $$('[data-range]', root).forEach((x) => x.classList.toggle('on', x === b)); AFTER.dashboard(root); }));
+}
+
+async function act(a, d) {
+  const find = (arr) => arr.find((x) => x.id === d.id);
+  switch (a) {
+    case 'add-mf': return formMfTx(d.type || 'buy');
+    case 'add-sip': return formSip();
+    case 'edit-sip': return formSip(find(state.sips));
+    case 'toggle-sip': {
+      const s = find(state.sips);
+      if (s.endDate) { s.endDate = null; s.startDate = Core.todayISO(); toast('SIP resumed'); }
+      else { s.endDate = Core.todayISO(); toast('SIP paused. Past instalments are kept.'); }
+      save(); return render();
+    }
+    case 'del-sip': {
+      const s = find(state.sips), n = state.mfTx.filter((t) => t.sipId === s.id).length;
+      if (!(await confirmBox(`Delete the ${short(s.schemeName)} SIP?\n\nThe ${n} instalments already added stay in your holdings. Use Pause if you only want to stop new ones.`, 'Delete SIP', true))) return;
+      state.mfTx.forEach((t) => { if (t.sipId === s.id) { t.sipId = null; t.sipKey = null; } });
+      state.sips = state.sips.filter((x) => x !== s); save(); return render();
+    }
+    case 'add-stock': return formStock();
+    case 'edit-stock': return formStock(find(state.stocks));
+    case 'del-stock':
+      if (!(await confirmBox('Remove this stock?', 'Remove', true))) return;
+      state.stocks = state.stocks.filter((s) => s.id !== d.id); save(); return render();
+    case 'add-other': return formOther();
+    case 'edit-other': return formOther(find(state.others));
+    case 'del-other':
+      if (!(await confirmBox('Remove this item?', 'Remove', true))) return;
+      state.others = state.others.filter((s) => s.id !== d.id); save(); return render();
+    case 'export': { const p = await window.api.exportBackup(state); if (p) toast('Backup saved'); return; }
+    case 'import': {
+      const data = await window.api.importBackup(); if (!data) return;
+      if (!(await confirmBox('Replace everything in the app with this backup?', 'Replace', true))) return;
+      state = Core.migrate(data); save(); await loadCachedHistories(); render(); return refreshAll({ quiet: true });
+    }
+    case 'open-folder': return window.api.openDataFolder();
+    case 'check-update': { const r = await window.api.checkUpdate(); paintUpdate(r); if (r.status === 'latest') toast('You have the latest version'); return; }
+    case 'install-update': return installUpdate();
+    case 'force-refresh': return refreshAll({ force: true });
+    case 'reset':
+      if (!(await confirmBox('Delete all data? Export a backup first if you might want it back.', 'Delete everything', true))) return;
+      state = Core.migrate({ settings: state.settings }); save(); return render();
+  }
+}
+
+// ---------- modal ----------
+function openModal(title, html, onMount, wide = false) {
+  $('#modalTitle').innerHTML = title;
+  $('#modalBody').innerHTML = html;
+  $('#modalCard').classList.toggle('wide', wide);
+  $('#modal').classList.remove('hidden');
+  onMount && onMount($('#modalBody'));
+  const f = $('#modalBody input:not([type=hidden])'); f && f.focus();
+}
+function closeModal() { $('#modal').classList.add('hidden'); $('#modalBody').innerHTML = ''; }
+$('#modalClose').innerHTML = icon('x');
+$('#modalClose').onclick = closeModal;
+$('#modal').addEventListener('mousedown', (e) => { if (e.target.id === 'modal') closeModal(); });
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (!$('#confirm').classList.contains('hidden')) $('#confirmNo').click(); else closeModal();
+});
+
+// Instant local fund search over the cached AMFI list
+const pickerHTML = `<label>Fund<input class="scheme-q" placeholder="Search by name, e.g. tata small cap" autocomplete="off"/></label><div class="results"></div><div class="picked hidden"></div>`;
+function mountPicker(root, onPick) {
+  const input = $('.scheme-q', root), list = $('.results', root), picked = $('.picked', root);
+  let items = [], sel = 0;
+  loadSchemes().catch(() => {});
+  const score = (n) => (/direct/i.test(n) ? 4 : 0) + (/growth/i.test(n) ? 2 : 0) - (/idcw|dividend|bonus|payout|reinvest/i.test(n) ? 3 : 0) - (/segregated|matured|fmp|series/i.test(n) ? 5 : 0);
+  const choose = (c, n) => {
+    onPick({ schemeCode: c, schemeName: n });
+    list.innerHTML = ''; input.closest('label').classList.add('hidden');
+    picked.classList.remove('hidden');
+    picked.innerHTML = `<div><div><b>${esc(short(n))}</b></div><div class="small muted">${esc(planOf(n))} · code ${esc(c)}</div></div><button class="link">Change</button>`;
+    $('.link', picked).onclick = () => { picked.classList.add('hidden'); input.closest('label').classList.remove('hidden'); input.value = ''; input.focus(); onPick(null); };
+  };
+  const draw = () => {
+    list.innerHTML = items.map(([c, n], i) => `<div data-i="${i}" class="${i === sel ? 'sel' : ''}">${esc(n)}</div>`).join('');
+    $$('[data-i]', list).forEach((el) => (el.onmousedown = (e) => { e.preventDefault(); const [c, n] = items[+el.dataset.i]; choose(c, n); }));
+  };
+  input.addEventListener('input', async () => {
+    const words = input.value.toLowerCase().split(/\s+/).filter((w) => w.length > 1);
+    if (!words.length) { list.innerHTML = ''; items = []; return; }
+    try {
+      const all = await loadSchemes();
+      items = all.filter(([, n]) => { const l = n.toLowerCase(); return words.every((w) => l.includes(w)); })
+        .sort((a, b) => score(b[1]) - score(a[1]) || a[1].length - b[1].length).slice(0, 30);
+      sel = 0; draw();
+      if (!items.length) list.innerHTML = '<div class="muted">No fund matches that name</div>';
+    } catch { list.innerHTML = '<div class="muted">Fund list needs internet the first time</div>'; }
+  });
+  input.addEventListener('keydown', (e) => {
+    if (!items.length) return;
+    if (e.key === 'ArrowDown') { sel = Math.min(sel + 1, items.length - 1); draw(); e.preventDefault(); }
+    if (e.key === 'ArrowUp') { sel = Math.max(sel - 1, 0); draw(); e.preventDefault(); }
+    if (e.key === 'Enter') { const [c, n] = items[sel]; choose(c, n); e.preventDefault(); }
+  });
+}
+function busy(btn, on, label) { btn.disabled = on; if (label) btn.textContent = label; }
+
+function formMfTx(type) {
+  let scheme = null;
+  openModal(type === 'sell' ? 'Redeem units' : 'Add a purchase', `
+    <div class="form">${pickerHTML}
+      <div class="two"><label>Type<select name="type"><option value="buy">Purchase / lump sum</option><option value="sell">Redemption</option></select></label>
+        <label>Date<input type="date" name="date" value="${Core.todayISO()}" max="${Core.todayISO()}"/></label></div>
+      <div class="two"><label>Amount (₹)<input type="number" name="amount" min="1" step="0.01"/></label>
+        <label>Units<input type="number" name="units" min="0" step="0.001" placeholder="Worked out from NAV"/></label></div>
+      <div class="hint">Leave units empty to use that day's NAV. If your statement shows exact units, type them in.</div>
+      <div class="foot"><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Save</button></div></div>`, (root) => {
+    $('[name=type]', root).value = type;
+    mountPicker(root, (s) => (scheme = s));
+    $('[data-close]', root).onclick = closeModal;
+    $('[data-save]', root).onclick = async (e) => {
+      const t = $('[name=type]', root).value, date = $('[name=date]', root).value;
+      const amount = parseFloat($('[name=amount]', root).value);
+      let units = parseFloat($('[name=units]', root).value);
+      if (!scheme) return toast('Choose a fund first', true);
+      if (!date || !(amount > 0)) return toast('Enter a date and an amount', true);
+      busy(e.target, true, 'Saving…');
+      try {
+        const h = await ensureHist(scheme.schemeCode);
+        const nav = Core.navOnOrAfter(h, date) || { date: h[h.length - 1][0], nav: h[h.length - 1][1] };
+        if (!(units > 0)) units = Core.round(amount / nav.nav, 3);
+        if (t === 'sell') {
+          const held = lastSum.mf.find((x) => x.schemeCode === scheme.schemeCode);
+          if (!held || held.units + 0.001 < units) { busy(e.target, false, 'Save'); return toast(`You hold ${held ? held.units.toFixed(3) : 0} units of this fund`, true); }
+        }
+        const info = state.cache.nav[scheme.schemeCode] || {};
+        state.mfTx.push({ id: Core.uid(), schemeCode: scheme.schemeCode, schemeName: info.name || scheme.schemeName, category: info.category || '',
+          type: t, date, navDate: nav.date, amount, nav: Core.round(amount / units, 4), units, source: 'manual' });
+        save(); closeModal(); render(); toast('Saved');
+      } catch (err) { busy(e.target, false, 'Save'); toast("Couldn't get the NAV. Check your internet.", true); }
+    };
+  });
+}
+
+function formSip(ex) {
+  let scheme = ex ? { schemeCode: ex.schemeCode, schemeName: ex.schemeName } : null;
+  openModal(ex ? 'Edit SIP' : 'New SIP', `
+    <div class="form">${ex ? `<div class="picked"><div><b>${esc(short(ex.schemeName))}</b><div class="small muted">${esc(planOf(ex.schemeName))}</div></div></div>` : pickerHTML}
+      <div class="two"><label>Monthly amount (₹)<input type="number" name="amount" min="100" step="100" value="${ex ? ex.amount : ''}"/></label>
+        <label>Day of the month<input type="number" name="day" min="1" max="28" value="${ex ? ex.day : 5}"/></label></div>
+      ${ex ? '<div class="hint">A new amount applies from the next instalment. Past ones stay as they were.</div>' : `
+      <label>First instalment date<input type="date" name="start" value="${Core.todayISO()}" max="${Core.todayISO()}"/></label>
+      <div class="hint">Already running this SIP? Pick the date of your first instalment and every month since then is filled in.</div>`}
+      <div class="foot"><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>${ex ? 'Save' : 'Add SIP'}</button></div></div>`, (root) => {
+    if (!ex) mountPicker(root, (s) => (scheme = s));
+    $('[data-close]', root).onclick = closeModal;
+    $('[data-save]', root).onclick = async (e) => {
+      const amount = parseFloat($('[name=amount]', root).value), day = parseInt($('[name=day]', root).value, 10);
+      if (!scheme) return toast('Choose a fund first', true);
+      if (!(amount > 0) || !(day >= 1 && day <= 28)) return toast('Enter an amount and a day from 1 to 28', true);
+      if (ex) { ex.amount = amount; ex.day = day; save(); closeModal(); return render(); }
+      const start = $('[name=start]', root).value;
+      busy(e.target, true, 'Adding…');
+      try {
+        await ensureHist(scheme.schemeCode);
+        const info = state.cache.nav[scheme.schemeCode] || {};
+        state.sips.push({ id: Core.uid(), schemeCode: scheme.schemeCode, schemeName: info.name || scheme.schemeName, category: info.category || '', amount, day, startDate: start, endDate: null, skipped: [] });
+        const added = Core.pendingSipTransactions(state, hist);
+        state.mfTx.push(...added);
+        save(); closeModal(); render();
+        toast(added.length ? `SIP added with ${added.length} past instalment${added.length > 1 ? 's' : ''}` : 'SIP added');
+      } catch { busy(e.target, false, 'Add SIP'); toast("Couldn't get the NAV history. Check your internet.", true); }
+    };
+  });
+}
+
+function fundDetail(code) {
+  const h = lastSum.mf.find((x) => x.schemeCode === code);
+  const txs = state.mfTx.filter((t) => t.schemeCode === code).sort((a, b) => (a.date < b.date ? 1 : -1));
+  if (!h && !txs.length) return;
+  const name = h ? h.schemeName : txs[0].schemeName, H = hist[code];
+  const r1 = Core.cagr(H, 1), r3 = Core.cagr(H, 3);
+  openModal(`${esc(short(name))}<div class="small muted" style="font-weight:400;margin-top:2px">${esc((h?.category || '').replace(/^\w+ Scheme - /, ''))} · ${esc(planOf(name))}</div>`, `
+    ${h ? `<div class="stats">
+      <div><div class="k">Value</div><div class="v">${inr(h.value)}</div></div>
+      <div><div class="k">Invested</div><div class="v">${inr(h.cost)}</div></div>
+      <div><div class="k">Gain</div><div class="v ${cls(h.gain)}">${signed(h.gain)}</div></div>
+      <div><div class="k">Your XIRR</div><div class="v ${cls(h.xirr)}">${pct(h.xirr, 1)}</div></div>
+      <div><div class="k">Fund 1Y</div><div class="v ${cls(r1)}">${pct(r1, 1)}</div></div>
+      <div><div class="k">Fund 3Y / yr</div><div class="v ${cls(r3)}">${pct(r3, 1)}</div></div></div>` : ''}
+    <div class="panel-head"><h2>NAV</h2>${segHTML(['6M', '1Y', '3Y', '5Y', 'All'], ui.navRange, 'data-nr')}</div>
+    <div class="chart" id="navChart"></div>
+    <div class="panel-head" style="margin-top:18px"><h2>Transactions</h2><span class="note">${txs.length}</span></div>
+    <table><thead><tr><th>Date</th><th>Type</th><th>Amount</th><th>NAV</th><th>Units</th><th></th></tr></thead><tbody>
+    ${txs.map((t) => `<tr><td>${fmtDate(t.date)}</td><td>${t.type === 'sell' ? '<span class="tag warn">Redeemed</span>' : t.sipKey ? '<span class="tag">SIP</span>' : '<span class="tag">Purchase</span>'}</td>
+      <td>${inr(t.amount)}</td><td>${nav4(t.nav)}</td><td>${Number(t.units).toFixed(3)}</td><td><button class="icon-btn" data-del="${t.id}" title="Delete">${icon('trash')}</button></td></tr>`).join('')}
+    </tbody></table>`, (root) => {
+    const draw = () => {
+      const from = rangeFrom(ui.navRange);
+      const rows = (H || []).filter((r) => r[0] >= from).map(([date, nav]) => ({ date, nav }));
+      const step = Math.max(1, Math.floor(rows.length / 500));
+      lineChart($('#navChart', root), rows.filter((_, i) => i % step === 0 || i === rows.length - 1), [{ key: 'nav', label: 'NAV', color: 'var(--chart-1)', fill: true }], { height: 220, fmt: (v) => '₹' + (v >= 100 ? Math.round(v) : v.toFixed(1)), tipFmt: nav4 });
+    };
+    requestAnimationFrame(draw);
+    $$('[data-nr]', root).forEach((b) => (b.onclick = () => { ui.navRange = b.dataset.nr; $$('[data-nr]', root).forEach((x) => x.classList.toggle('on', x === b)); draw(); }));
+    $$('[data-del]', root).forEach((b) => (b.onclick = async () => {
+      const t = state.mfTx.find((x) => x.id === b.dataset.del);
+      if (!(await confirmBox(`Delete the ${inr(t.amount)} entry from ${fmtDate(t.date)}?` + (t.sipKey ? '\n\nThis SIP month will be marked as skipped so it is not added again.' : ''), 'Delete', true))) return;
+      if (t.sipKey) { const s = state.sips.find((x) => x.id === t.sipId); if (s) (s.skipped ||= []).push(t.sipKey); }
+      state.mfTx = state.mfTx.filter((x) => x !== t); save(); render();
+      if (state.mfTx.some((x) => x.schemeCode === code)) fundDetail(code); else closeModal();
+    }));
+  }, true);
+}
+
+function formStock(ex = {}) {
+  const editing = !!ex.id;
+  const [base, suffix] = (ex.symbol || '').split('.');
+  openModal(editing ? 'Edit stock' : 'Add stock', `
+    <div class="form">
+      <div class="two"><label>Symbol<input name="sym" value="${esc(base || '')}" placeholder="e.g. INFY" style="text-transform:uppercase"/></label>
+        <label>Exchange<select name="ex"><option value="NS">NSE</option><option value="BO">BSE</option></select></label></div>
+      <div class="two"><label>Quantity<input type="number" name="qty" min="0" step="1" value="${ex.qty ?? ''}"/></label>
+        <label>Average buy price (₹)<input type="number" name="avg" min="0" step="0.01" value="${ex.avgPrice ?? ''}"/></label></div>
+      <label>Buy date<input type="date" name="date" value="${ex.date || Core.todayISO()}" max="${Core.todayISO()}"/></label>
+      <div class="foot"><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Save</button></div></div>`, (root) => {
+    if (suffix) $('[name=ex]', root).value = suffix;
+    $('[data-close]', root).onclick = closeModal;
+    $('[data-save]', root).onclick = async (e) => {
+      const sym = $('[name=sym]', root).value.trim().toUpperCase(), symbol = `${sym}.${$('[name=ex]', root).value}`;
+      const qty = parseFloat($('[name=qty]', root).value), avgPrice = parseFloat($('[name=avg]', root).value), date = $('[name=date]', root).value;
+      if (!sym || !(qty > 0) || !(avgPrice > 0)) return toast('Fill in the symbol, quantity and price', true);
+      busy(e.target, true, 'Checking…');
+      try { await fetchStock(symbol); } catch { busy(e.target, false, 'Save'); return toast(`Couldn't find ${symbol}. Use the NSE/BSE ticker.`, true); }
+      const rec = { symbol, name: state.cache.prices[symbol]?.name || sym, qty, avgPrice, date };
+      if (editing) Object.assign(ex, rec); else state.stocks.push({ id: Core.uid(), ...rec });
+      save(); closeModal(); render();
+    };
+  });
+}
+
+function formOther(ex = {}) {
+  const editing = !!ex.id;
+  const cats = ['Gold', 'Silver', 'Fixed deposit', 'Bonds', 'PPF / EPF', 'Crypto', 'Real estate', 'Other'];
+  openModal(editing ? `Update ${esc(ex.name)}` : 'Add investment', `
+    <div class="form">
+      <div class="two"><label>Name<input name="name" value="${esc(ex.name || '')}" placeholder="e.g. Digital gold"/></label>
+        <label>Type<select name="cat">${cats.map((c) => `<option ${c === ex.category ? 'selected' : ''}>${c}</option>`).join('')}</select></label></div>
+      <div class="two"><label>Amount invested (₹)<input type="number" name="inv" min="0" step="0.01" value="${ex.invested ?? ''}"/></label>
+        <label>Value today (₹)<input type="number" name="cur" min="0" step="0.01" value="${ex.currentValue ?? ''}" placeholder="Same as invested"/></label></div>
+      <div class="two"><label>Invested on<input type="date" name="date" value="${ex.date || Core.todayISO()}" max="${Core.todayISO()}"/></label>
+        <label>Note<input name="notes" value="${esc(ex.notes || '')}" placeholder="e.g. 2 g, 7.1% till 2028"/></label></div>
+      <div class="foot"><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Save</button></div></div>`, (root) => {
+    $('[data-close]', root).onclick = closeModal;
+    if (editing) setTimeout(() => $('[name=cur]', root).select(), 0);
+    $('[data-save]', root).onclick = () => {
+      const name = $('[name=name]', root).value.trim(), invested = parseFloat($('[name=inv]', root).value);
+      let cur = parseFloat($('[name=cur]', root).value);
+      if (!name || !(invested >= 0)) return toast('Enter a name and the amount invested', true);
+      if (!(cur >= 0)) cur = invested;
+      const rec = { name, category: $('[name=cat]', root).value, invested, currentValue: cur, date: $('[name=date]', root).value, notes: $('[name=notes]', root).value.trim(), updatedAt: Core.todayISO() };
+      if (editing) Object.assign(ex, rec); else state.others.push({ id: Core.uid(), ...rec });
+      save(); closeModal(); render();
+    };
+  });
+}
+
+// ---------- auto-update ----------
+let upd = null;
+function paintUpdate(u) {
+  if (!u) return;
+  upd = u;
+  const bar = $('#updateBar');
+  if (u.status === 'ready') {
+    bar.innerHTML = `<div><b>Version ${esc(u.version)} is ready</b><div class="small muted">Installs when you restart</div></div><button class="btn primary" id="updNow">Restart</button>`;
+    bar.classList.remove('hidden');
+    $('#updNow').onclick = installUpdate;
+  } else if (u.status === 'downloading') {
+    bar.innerHTML = `<div class="small">Downloading v${esc(u.version || '')} · ${Math.round((u.progress || 0) * 100)}%</div><div class="upd-track"><i style="width:${Math.round((u.progress || 0) * 100)}%"></i></div>`;
+    bar.classList.remove('hidden');
+  } else bar.classList.add('hidden');
+  const t = $('#updText'), note = $('#verNote');
+  if (note) note.textContent = 'Version ' + (u.current || '');
+  if (t) {
+    t.textContent = ({
+      dev: 'Running from source (npm start), so updates are off. Installed copies update themselves from GitHub.',
+      idle: 'The app checks GitHub for new versions when it opens and every 4 hours.',
+      checking: 'Checking for a new version…',
+      latest: "You're on the latest version.",
+      downloading: `Downloading version ${u.version}…`,
+      ready: `Version ${u.version} is downloaded. Restart to install, or it installs next time you close the app.` + (u.notes ? `\n\nWhat's new: ${u.notes}` : ''),
+      error: `Couldn't check for updates: ${u.error || 'unknown error'}.`,
+    })[u.packaged === false ? 'dev' : u.status] || '';
+    t.style.whiteSpace = 'pre-line';
+    $('#updInstall')?.classList.toggle('hidden', u.status !== 'ready');
+  }
+}
+async function installUpdate() {
+  if (!(await confirmBox(`Restart Money Hub to install version ${upd?.version}? It takes a few seconds and your data stays as it is.`, 'Restart now'))) return;
+  await window.api.save(state);
+  window.api.installUpdate();
+}
+window.api.onUpdate(paintUpdate);
+window.api.updateState().then(paintUpdate);
+
+// ---------- boot ----------
+$('#refreshBtn').innerHTML = `${icon('refresh')}Update prices`;
+$('#refreshBtn').onclick = () => refreshAll();
+$$('#themeSeg button').forEach((b) => (b.onclick = () => { applyTheme(b.dataset.theme); save(); }));
+let rz; window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => AFTER[view]?.($('#main')), 120); });
+
+(async function init() {
+  state = Core.migrate(await window.api.load());
+  await applyTheme(state.settings.theme || 'light');
+  render();                       // 1. instant: last saved numbers
+  await loadCachedHistories();    // 2. fast: histories from disk, no network
+  render();
+  const stale = !state.settings.lastRefresh || Date.now() - state.settings.lastRefresh > 30 * 60 * 1000;
+  if (stale) refreshAll({ quiet: true }); // 3. background: only what changed
+  loadSchemes().catch(() => {});  // warm up fund search
+})();

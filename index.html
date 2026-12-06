@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'" />
+  <title>Money Hub</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="progress" class="progress"><i></i></div>
+  <aside class="sidebar">
+    <div class="brand">Money Hub</div>
+    <nav id="nav"></nav>
+    <div class="sidebar-foot">
+      <div id="updateBar" class="update-bar hidden"></div>
+      <button id="refreshBtn" class="side-btn"></button>
+      <div id="lastRefresh" class="foot-note"></div>
+      <div class="seg theme-seg" id="themeSeg">
+        <button data-theme="light">Light</button><button data-theme="dark">Dark</button><button data-theme="system">Auto</button>
+      </div>
+    </div>
+  </aside>
+  <main id="main"></main>
+
+  <div id="modal" class="modal hidden"><div class="modal-card" id="modalCard">
+    <div class="modal-head"><h3 id="modalTitle"></h3><button class="icon-btn" id="modalClose" aria-label="Close"></button></div>
+    <div id="modalBody"></div>
+  </div></div>
+  <div id="confirm" class="modal hidden"><div class="modal-card small-card">
+    <p id="confirmText"></p>
+    <div class="foot"><button class="btn" id="confirmNo">Cancel</button><button class="btn primary" id="confirmYes">OK</button></div>
+  </div></div>
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="core.js"></script>
+  <script src="analyzer.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

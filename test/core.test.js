@@ -1,0 +1,36 @@
+const assert = require('assert');
+const C = require('../core.js');
+const A = require('../analyzer.js');
+const mk = (g) => { const h = []; let n = 100; for (let d = new Date(2022,0,3); d <= new Date(2026,11,4); d.setDate(d.getDate()+1)) { if (d.getDay()%6===0) continue; n *= 1+g; h.push([C.toISO(d), +n.toFixed(4)]); } return h; };
+const hist = mk(0.0005), bench = mk(0.0004);
+assert.equal(C.navOnOrAfter(hist,'2025-02-01').date,'2025-02-03');
+assert.equal(C.navOnOrBefore(hist,'2025-02-01').date,'2025-01-31');
+const s = C.emptyState();
+s.sips.push({ id:'a', schemeCode:'1', schemeName:'Test Small Cap Fund - Direct Plan - Growth', category:'Equity Scheme - Small Cap Fund', amount:3000, day:31, startDate:'2025-01-15', endDate:null, skipped:['a:2025-03'] });
+assert.equal(C.sipDueDates(s.sips[0],'2026-12-05').length, 23);
+const tx = C.pendingSipTransactions(s, {'1':hist}, '2026-12-05');
+assert.equal(tx.length, 22);
+s.mfTx.push(...tx);
+assert.equal(C.pendingSipTransactions(s, {'1':hist}, '2026-12-05').length, 0);
+s.cache.nav['1'] = { nav: hist.at(-1)[1], prevNav: hist.at(-2)[1], date: hist.at(-1)[0], category:'Equity Scheme - Small Cap Fund' };
+// a redemption to exercise FIFO
+s.mfTx.push({ id:'r', schemeCode:'1', schemeName:'x', type:'sell', date:'2026-06-01', amount: 5000, units: 5000/C.navOnOrAfter(hist,'2026-06-01').nav });
+const sum = C.summary(s, {'1':hist}, '2026-12-05');
+assert(Math.abs(sum.xirr - (Math.pow(1.0005,261)-1)) < 0.01, 'xirr ' + sum.xirr);
+const h = sum.mf[0];
+assert(Math.abs(h.realised.reduce((a,r)=>a+r.proceeds,0) - 5000) < 0.01);
+assert(h.realised.every(r => r.days > 365)); // FIFO sells oldest (Jan 2025) lots first
+const series = C.mfSeries(s, {'1':hist}, '2026-12-05');
+assert.equal(series.at(-1).date, '2026-12-05');
+assert(Math.abs(series.at(-1).value - h.value) < 1, 'series end matches holding');
+assert(Math.abs(series.at(-1).invested - h.cost) < 1, 'series invested matches FIFO cost');
+assert(Math.abs(C.xirr([{date:'2025-01-01',amount:-1000},{date:'2026-01-01',amount:1100}]) - 0.1) < 1e-4);
+const fv = C.sipFutureValue(1000, 1, 0, 0); assert.equal(Math.round(fv.fv), 12000);
+assert.equal(C.fyRange('2026-12-05').label, 'FY 2026-27'); assert.equal(C.fyRange('2027-02-01').start, '2026-04-01');
+assert.equal(C.bucketOf('Equity Scheme - Large & Mid Cap Fund'), 'Flexi / multi cap');
+assert.equal(C.bucketOf('Other Scheme - Index Funds'), 'Index');
+const an = A.analyze({ state: s, sum, histories: {'1':hist}, bench: { hist: bench, name: 'Nifty' }, today: '2026-12-05' });
+console.log(an.checks.map(c => `[${c.level}] ${c.title}`).join('\n'));
+console.log('tax', JSON.stringify({ ...an.tax, soon: an.tax.soon.length, under1y: an.tax.under1y.length }));
+assert(an.benchCompare.value > 0);
+console.log('all tests passed');
