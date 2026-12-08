@@ -340,7 +340,7 @@ const VIEWS = {
     const hs = [...lastSum.mf].sort((a, b) => b.value - a.value);
     const t = hs.reduce((a, h) => ({ c: a.c + h.cost, v: a.v + h.value, d: a.d + h.dayChange }), { c: 0, v: 0, d: 0 });
     return `
-    <div class="head"><div><h1>Mutual funds</h1><div class="sub">${hs.length} fund${hs.length === 1 ? '' : 's'} · ${inr(t.v)} · <span class="${cls(t.v - t.c)}">${signed(t.v - t.c)}</span></div></div>
+    <div class="head"><div><h1>Mutual funds</h1><div class="sub">${hs.length} fund${hs.length === 1 ? '' : 's'} · ${inr(t.v)} · <span class="${cls(t.v - t.c)}">${signed(t.v - t.c)}</span> · click a fund to view or edit it</div></div>
       <div class="actions"><button class="btn" data-act="import-cas">${icon('upload')}Import CAS</button><button class="btn" data-act="add-mf" data-type="sell">Redeem</button><button class="btn primary" data-act="add-mf" data-type="buy">${icon('plus')}Purchase</button></div></div>
     <div class="panel">${hs.length ? `<table><thead><tr><th>Fund</th><th>Units</th><th>Avg cost</th><th>NAV</th><th>Invested</th><th>Value</th><th>Gain</th><th>Today</th><th>XIRR</th></tr></thead><tbody>
     ${hs.map((h) => `<tr class="click" data-fund="${h.schemeCode}">
@@ -704,10 +704,11 @@ function fundDetail(code) {
       <div><div class="k">Fund 3Y / yr</div><div class="v ${cls(r3)}">${pct(r3, 1)}</div></div></div>` : ''}
     <div class="panel-head"><h2>NAV</h2>${segHTML(['6M', '1Y', '3Y', '5Y', 'All'], ui.navRange, 'data-nr')}</div>
     <div class="chart" id="navChart"></div>
-    <div class="panel-head" style="margin-top:18px"><h2>Transactions</h2><span class="note">${txs.length}</span></div>
+    <div class="panel-head" style="margin-top:18px"><h2>Transactions <span class="note" style="font-family:Plex,sans-serif">${txs.length}</span></h2>
+      <div class="actions"><button class="btn" data-fadd>${icon('plus')}Add entry</button><button class="btn" data-fswitch>Change fund</button><button class="btn danger" data-fdel>${icon('trash')}Delete fund</button></div></div>
     <table><thead><tr><th>Date</th><th>Type</th><th>Amount</th><th>NAV</th><th>Units</th><th></th></tr></thead><tbody>
     ${txs.map((t) => `<tr><td>${fmtDate(t.date)}</td><td>${t.type === 'sell' ? '<span class="tag warn">Redeemed</span>' : t.sipKey ? '<span class="tag">SIP</span>' : '<span class="tag">Purchase</span>'}</td>
-      <td>${inr(t.amount)}</td><td>${nav4(t.nav)}</td><td>${units3(t.units)}</td><td><button class="icon-btn" data-del="${t.id}" title="Delete">${icon('trash')}</button></td></tr>`).join('')}
+      <td>${inr(t.amount)}</td><td>${nav4(t.nav)}</td><td>${units3(t.units)}</td><td><div class="row-actions"><button class="icon-btn" data-edit="${t.id}" title="Edit">${icon('edit')}</button><button class="icon-btn" data-del="${t.id}" title="Delete">${icon('trash')}</button></div></td></tr>`).join('')}
     </tbody></table>`, (root) => {
     const draw = () => {
       const from = rangeFrom(ui.navRange);
@@ -717,6 +718,16 @@ function fundDetail(code) {
     };
     requestAnimationFrame(draw);
     $$('[data-nr]', root).forEach((b) => (b.onclick = () => { ui.navRange = b.dataset.nr; $$('[data-nr]', root).forEach((x) => x.classList.toggle('on', x === b)); draw(); }));
+    $$('[data-edit]', root).forEach((b) => (b.onclick = () => formTxEdit(state.mfTx.find((x) => x.id === b.dataset.edit))));
+    $('[data-fadd]', root).onclick = () => formTxEdit({ schemeCode: code, schemeName: name, type: 'buy', date: Core.todayISO() }, true);
+    $('[data-fswitch]', root).onclick = () => formSwitchFund(code, name);
+    $('[data-fdel]', root).onclick = async () => {
+      const sips = state.sips.filter((x) => x.schemeCode === code);
+      if (!(await confirmBox(`Delete ${short(name)} and all ${txs.length} of its entries?` + (sips.length ? `\n\nIts SIP (${inr(sips[0].amount)} a month) will be deleted too.` : '') + '\n\nThis cannot be undone. Export a backup first if unsure.', 'Delete fund', true))) return;
+      state.mfTx = state.mfTx.filter((x) => x.schemeCode !== code);
+      state.sips = state.sips.filter((x) => x.schemeCode !== code);
+      save(); closeModal(); render(); toast(`${short(name)} deleted`);
+    };
     $$('[data-del]', root).forEach((b) => (b.onclick = async () => {
       const t = state.mfTx.find((x) => x.id === b.dataset.del);
       if (!(await confirmBox(`Delete the ${inr(t.amount)} entry from ${fmtDate(t.date)}?` + (t.sipKey ? '\n\nThis SIP month will be marked as skipped so it is not added again.' : ''), 'Delete', true))) return;
@@ -725,6 +736,71 @@ function fundDetail(code) {
       if (state.mfTx.some((x) => x.schemeCode === code)) fundDetail(code); else closeModal();
     }));
   }, true);
+}
+
+// Edit (or add) a single entry of a fund
+function formTxEdit(t, isNew = false) {
+  if (!t) return;
+  const back = () => fundDetail(t.schemeCode);
+  openModal(`${isNew ? 'Add entry' : 'Edit entry'}<div class="small muted" style="font-weight:400;margin-top:2px">${esc(short(t.schemeName))}</div>`, `
+    <div class="form">
+      <div class="two"><label>Type<select name="type"><option value="buy">Purchase / SIP</option><option value="sell">Redemption</option></select></label>
+        <label>Date<input type="date" name="date" value="${t.date}" max="${Core.todayISO()}"/></label></div>
+      <div class="two"><label>Amount (₹)<input type="number" name="amount" min="0" step="0.01" value="${t.amount ?? ''}"/></label>
+        <label>Units<input type="number" name="units" min="0" step="0.001" value="${t.units ?? ''}" placeholder="Worked out from NAV"/></label></div>
+      <div class="hint">${t.sipKey ? 'This is an SIP instalment. Fix the amount or units here if they differ from your statement. ' : ''}Clear the units box to recalculate them from that day's NAV.</div>
+      <div class="foot"><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Save</button></div></div>`, (root) => {
+    $('[name=type]', root).value = t.type || 'buy';
+    $('[data-close]', root).onclick = back;
+    $('[data-save]', root).onclick = async (e) => {
+      const type = $('[name=type]', root).value, date = $('[name=date]', root).value;
+      const amount = parseFloat($('[name=amount]', root).value);
+      let units = parseFloat($('[name=units]', root).value);
+      if (!date || !(amount > 0)) return toast('Enter a date and an amount', true);
+      busy(e.target, true, 'Saving…');
+      let navDate = t.navDate || date;
+      if (!(units > 0)) {
+        try {
+          const h = await ensureHist(t.schemeCode);
+          const n = Core.navOnOrAfter(h, date) || { date: h[h.length - 1][0], nav: h[h.length - 1][1] };
+          units = Core.round(amount / n.nav, 3); navDate = n.date;
+        } catch { busy(e.target, false, 'Save'); return toast("Couldn't get the NAV. Enter the units yourself.", true); }
+      }
+      const rec = { type, date, navDate, amount: Core.round(amount, 2), units: Core.round(units, 3), nav: Core.round(amount / units, 4) };
+      if (isNew) state.mfTx.push({ id: Core.uid(), schemeCode: t.schemeCode, schemeName: t.schemeName, category: state.cache.nav[t.schemeCode]?.category || '', source: 'manual', ...rec });
+      else Object.assign(state.mfTx.find((x) => x.id === t.id), rec, { edited: true });
+      if (type === 'sell') {
+        const units0 = state.mfTx.filter((x) => x.schemeCode === t.schemeCode).reduce((a, x) => a + (x.type === 'sell' ? -x.units : x.units), 0);
+        if (units0 < -0.001) toast('Heads up: this fund now has more units sold than bought. Check the entries.', true);
+      }
+      save(); render(); back(); toast('Saved');
+    };
+  });
+}
+
+// Move a fund's entries (and its SIP) to a different scheme, e.g. when it was matched to the wrong plan
+function formSwitchFund(code, name) {
+  let pick = null;
+  const n = state.mfTx.filter((x) => x.schemeCode === code).length;
+  openModal(`Change fund<div class="small muted" style="font-weight:400;margin-top:2px">Now: ${esc(short(name))} · ${esc(planOf(name))}</div>`, `
+    <div class="form">${pickerHTML}
+      <div class="hint">All ${n} entries${state.sips.some((x) => x.schemeCode === code) ? ' and the SIP' : ''} move to the fund you pick. Amounts and units stay as they are; value and returns use the new fund's NAV.</div>
+      <div class="foot"><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Move entries</button></div></div>`, (root) => {
+    mountPicker(root, (sch) => (pick = sch));
+    $('[data-close]', root).onclick = () => fundDetail(code);
+    $('[data-save]', root).onclick = async (e) => {
+      if (!pick) return toast('Choose the correct fund first', true);
+      const to = String(pick.schemeCode);
+      if (to === code) return fundDetail(code);
+      busy(e.target, true, 'Moving…');
+      try { await ensureHist(to); } catch { busy(e.target, false, 'Move entries'); return toast("Couldn't get that fund's NAV history. Check your internet.", true); }
+      const info = state.cache.nav[to] || {};
+      const newName = info.name || pick.schemeName;
+      state.mfTx.forEach((x) => { if (x.schemeCode === code) Object.assign(x, { schemeCode: to, schemeName: newName, category: info.category || '' }); });
+      state.sips.forEach((x) => { if (x.schemeCode === code) Object.assign(x, { schemeCode: to, schemeName: newName, category: info.category || '' }); });
+      save(); render(); fundDetail(to); toast(`Moved to ${short(newName)}`);
+    };
+  });
 }
 
 function formStock(ex = {}) {
