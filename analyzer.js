@@ -117,9 +117,44 @@
     }
     if (soon.length) push('info', 'Some units turn long-term within 60 days', `${soon.map((s) => short(s.schemeName)).join(', ')}: selling these units now would be taxed at 20% (short-term) instead of 12.5% after they cross one year.`);
 
+    // 8. Fund houses
+    const houses = {};
+    mf.forEach((h) => { houses[h.house] = (houses[h.house] || 0) + h.value; });
+    const amc = Object.entries(houses).map(([name, v]) => ({ name, value: v, share: mfValue ? v / mfValue : 0 })).sort((a, b) => b.value - a.value);
+    if (amc.length > 1 && amc[0].share > 0.6) push('info', `${pc(amc[0].share, 0)} of your fund money is with ${amc[0].name}`, 'Funds are held in trust, so this is not a safety risk, but one fund house\'s investing style drives most of your results.');
+
+    // 9. Best & worst (absolute return on your own money)
+    const ranked = [...mf].sort((a, b) => b.gainPct - a.gainPct).map((h) => ({ schemeCode: h.schemeCode, name: short(h.schemeName), gainPct: h.gainPct, gain: h.gain, xirr: h.xirr }));
+
+    // 10. Keep / Review / Consider exiting, one card per fund
+    const actions = funds.map((f) => {
+      const exit = [], review = [];
+      const isEq = f.bucket !== 'Debt' && f.bucket !== 'Gold';
+      const smallMid = /Small|Mid/.test(f.bucket);
+      if (/regular/i.test(f.schemeName)) exit.push('Regular plan: the Direct plan of the same fund costs about 0.5–1.5% a year less.');
+      if (isEq && f.r3 != null && b3 != null) {
+        const gap = b3 - f.r3;
+        if (gap > 0.04 && f.r1 != null && b1 != null && f.r1 < b1 && !smallMid) exit.push(`Behind the Nifty 50 by ${(gap * 100).toFixed(1)} points a year over 3 years, and behind over the last year too.`);
+        else if (gap > 0.02) review.push(`Behind the Nifty 50 by ${(gap * 100).toFixed(1)} points a year over 3 years` + (smallMid ? ' (compare with other ' + f.bucket.toLowerCase() + ' funds before deciding).' : '.'));
+      }
+      const twins = funds.filter((g) => g !== f && g.bucket === f.bucket && isEq && f.bucket !== 'Index');
+      for (const g of twins) {
+        const mine = f.r3 ?? f.r1, theirs = g.r3 ?? g.r1;
+        if (mine != null && theirs != null && theirs - mine > 0.015) (f.r3 != null && g.r3 != null && theirs - mine > 0.03 ? exit : review).push(`Overlaps with ${short(g.schemeName)} (same category), which has done better.`);
+      }
+      if (/idcw|dividend/i.test(f.schemeName)) review.push('IDCW option: payouts are taxed at your slab rate; Growth usually suits long-term money.');
+      if (f.bucket === 'Sector / theme') review.push('Sector or theme fund: depends on one industry.');
+      if (f.dd && f.dd.fromPeak < -0.25) review.push(`Down ${pc(-f.dd.fromPeak, 0)} from its 1-year high.`);
+      const level = exit.length ? 'exit' : review.length ? 'review' : 'keep';
+      const reasons = exit.length ? exit.concat(review) : review.length ? review : [
+        f.r3 != null && b3 != null ? `Fund grew ${pc(f.r3)} a year over 3 years vs ${pc(b3)} for the Nifty 50.` : f.r1 != null && b1 != null ? `Fund grew ${pc(f.r1)} over the last year vs ${pc(b1)} for the Nifty 50.` : 'Nothing flagged by the rules.'];
+      const note = level === 'exit' && f.stUnits > 0.001 ? `${f.stUnits.toFixed(1)} units are under a year old: selling those means 20% tax and usually a 1% exit load.` : null;
+      return { schemeCode: f.schemeCode, name: short(f.schemeName), bucket: f.bucket, value: f.value, level, reasons, note };
+    });
+
     const order = { watch: 0, good: 1, info: 2 };
     checks.sort((a, b) => order[a.level] - order[b.level]);
-    return { checks, funds, bench1: b1, bench3: b3, benchCompare, mixList, tax, smallTilt: eqVal ? small / eqVal : 0 };
+    return { checks, funds, bench1: b1, bench3: b3, benchCompare, mixList, tax, smallTilt: eqVal ? small / eqVal : 0, amc, ranked, actions };
   }
 
   function short(n) { return String(n || '').replace(/\s*-\s*(Direct|Regular) Plan.*$/i, '').replace(/\s+Fund$/i, ''); }

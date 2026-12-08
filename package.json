@@ -1,7 +1,7 @@
 {
   "name": "money-hub",
   "productName": "Money Hub",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Personal tracker for mutual funds, SIPs, stocks, gold and other investments",
   "main": "main.js",
   "author": "Nithelan Jayakumar",
@@ -29,7 +29,8 @@
       "app.js",
       "icon.png",
       "fonts/**",
-      "updater.js"
+      "updater.js",
+      "cas.js"
     ],
     "win": {
       "icon": "icon.png",
@@ -56,13 +57,17 @@
     ],
     "directories": {
       "output": "dist"
-    }
+    },
+    "asarUnpack": [
+      "node_modules/pdfjs-dist/**"
+    ]
   },
   "repository": {
     "type": "git",
     "url": "https://github.com/Nithin0029/Fund-Tracker.git"
   },
   "dependencies": {
-    "electron-updater": "^6.3.9"
+    "electron-updater": "^6.3.9",
+    "pdfjs-dist": "^4.10.38"
   }
 }

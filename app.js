@@ -27,6 +27,9 @@ const ICONS = {
   x: '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
   plus: '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
   chev: '<polyline points="9 18 15 12 9 6"/>',
+  eye: '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>',
+  eyeoff: '<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/>',
+  upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
 };
 const icon = (n) => `<svg class="i" viewBox="0 0 24 24">${ICONS[n]}</svg>`;
 
@@ -37,16 +40,20 @@ const NAV = [
 
 // ---------- formatting ----------
 const inrF = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 });
-const inr = (n) => (n == null || isNaN(n) ? '—' : (n < 0 ? '−₹' : '₹') + inrF.format(Math.abs(Math.round(n))));
+const HIDE = '₹ ••••';
+const priv = () => !!state.settings.privacy;
+const inr = (n) => (n == null || isNaN(n) ? '—' : priv() ? HIDE : (n < 0 ? '−₹' : '₹') + inrF.format(Math.abs(Math.round(n))));
 const nav4 = (n) => (n == null ? '—' : '₹' + Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 4 }));
+const units3 = (n) => (priv() ? '••••' : Number(n).toFixed(3));
 const pct = (n, dp = 2) => (n == null || isNaN(n) ? '—' : (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(n * 100).toFixed(dp) + '%');
-const signed = (n) => (n == null ? '—' : (n > 0 ? '+' : n < 0 ? '−' : '') + '₹' + inrF.format(Math.abs(Math.round(n))));
+const signed = (n) => (n == null ? '—' : (n > 0 ? '+' : n < 0 ? '−' : '') + (priv() ? '₹ ••••' : '₹' + inrF.format(Math.abs(Math.round(n)))));
 const cls = (n) => (n > 0.004 ? 'pos' : n < -0.004 ? 'neg' : '');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtDate = (iso, y = true) => (iso ? Core.parseISO(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', ...(y ? { year: 'numeric' } : {}) }) : '—');
 const short = (n) => String(n || '').replace(/\s*-\s*(Direct|Regular) Plan.*$/i, '').replace(/\s+Fund$/i, '');
 const planOf = (n) => [/direct/i.test(n) ? 'Direct' : /regular/i.test(n) ? 'Regular' : '', /idcw|dividend/i.test(n) ? 'IDCW' : /growth/i.test(n) ? 'Growth' : ''].filter(Boolean).join(' · ');
 function compact(n) {
+  if (priv()) return '₹ ••';
   const a = Math.abs(n), s = n < 0 ? '−' : '';
   if (a >= 1e7) return `${s}₹${(a / 1e7).toFixed(a >= 1e8 ? 0 : 2)}Cr`;
   if (a >= 1e5) return `${s}₹${(a / 1e5).toFixed(a >= 1e6 ? 1 : 2)}L`;
@@ -93,7 +100,7 @@ function setNavInfo(code, data) {
   if (!data || !data.hist?.length) return;
   hist[code] = data.hist;
   const h = data.hist, last = h[h.length - 1], prev = h[h.length - 2];
-  state.cache.nav[code] = { nav: last[1], date: last[0], prevNav: prev ? prev[1] : null, name: data.meta?.name, category: data.meta?.category || '', fetchedAt: data.fetchedAt };
+  state.cache.nav[code] = { nav: last[1], date: last[0], prevNav: prev ? prev[1] : null, name: data.meta?.name, category: data.meta?.category || '', house: data.meta?.house || '', fetchedAt: data.fetchedAt };
 }
 const allCodes = () => [...new Set([...state.mfTx.map((t) => t.schemeCode), ...state.sips.map((s) => s.schemeCode)])];
 
@@ -265,7 +272,7 @@ const VIEWS = {
       <div class="panel"><div class="empty" style="padding:48px 0">
         <div style="font-size:16px;color:var(--ink);font-weight:500">Start with your SIPs</div>
         <div style="margin-top:6px">Add each SIP with the date of its first instalment. Every past month is filled in for you.</div>
-        <button class="btn primary" data-act="add-sip">${icon('plus')}Add a SIP</button></div></div>`;
+        <div class="actions" style="justify-content:center;margin-top:14px"><button class="btn" data-act="import-cas">${icon('upload')}Import CAS statement</button><button class="btn primary" data-act="add-sip">${icon('plus')}Add a SIP</button></div></div></div>`;
     const upcoming = state.sips.map((x) => ({ ...x, next: Core.nextSipDate(x) })).filter((x) => x.next).sort((a, b) => (a.next < b.next ? -1 : 1));
     const an = Analyzer.analyze({ state, sum: s, histories: hist, bench });
     return `
@@ -305,11 +312,11 @@ const VIEWS = {
     const t = hs.reduce((a, h) => ({ c: a.c + h.cost, v: a.v + h.value, d: a.d + h.dayChange }), { c: 0, v: 0, d: 0 });
     return `
     <div class="head"><div><h1>Mutual funds</h1><div class="sub">${hs.length} fund${hs.length === 1 ? '' : 's'} · ${inr(t.v)} · <span class="${cls(t.v - t.c)}">${signed(t.v - t.c)}</span></div></div>
-      <div class="actions"><button class="btn" data-act="add-mf" data-type="sell">Redeem</button><button class="btn primary" data-act="add-mf" data-type="buy">${icon('plus')}Purchase</button></div></div>
+      <div class="actions"><button class="btn" data-act="import-cas">${icon('upload')}Import CAS</button><button class="btn" data-act="add-mf" data-type="sell">Redeem</button><button class="btn primary" data-act="add-mf" data-type="buy">${icon('plus')}Purchase</button></div></div>
     <div class="panel">${hs.length ? `<table><thead><tr><th>Fund</th><th>Units</th><th>Avg cost</th><th>NAV</th><th>Invested</th><th>Value</th><th>Gain</th><th>Today</th><th>XIRR</th></tr></thead><tbody>
     ${hs.map((h) => `<tr class="click" data-fund="${h.schemeCode}">
       <td><div class="name">${esc(short(h.schemeName))}</div><div class="meta">${esc(h.bucket)} · ${esc(planOf(h.schemeName))}</div></td>
-      <td>${h.units.toFixed(3)}</td><td>${nav4(h.avgNav.toFixed(2))}</td><td>${nav4(h.nav)}<div class="meta">${fmtDate(h.navDate, false)}</div></td>
+      <td>${units3(h.units)}</td><td>${nav4(h.avgNav.toFixed(2))}</td><td>${nav4(h.nav)}<div class="meta">${fmtDate(h.navDate, false)}</div></td>
       <td>${inr(h.cost)}</td><td>${inr(h.value)}</td><td class="${cls(h.gain)}">${signed(h.gain)}<div class="small">${pct(h.gainPct)}</div></td>
       <td class="${cls(h.dayChange)}">${h.dayChange ? signed(h.dayChange) : '—'}</td><td class="${cls(h.xirr)}">${h.xirr == null ? '—' : pct(h.xirr, 1)}</td></tr>`).join('')}
     </tbody></table>` : `<div class="empty">No funds yet.<br><button class="btn primary" data-act="add-sip">${icon('plus')}Add a SIP</button></div>`}</div>`;
@@ -341,7 +348,7 @@ const VIEWS = {
       <div class="actions"><button class="btn primary" data-act="add-stock">${icon('plus')}Add stock</button></div></div>
     <div class="panel">${hs.length ? `<table><thead><tr><th>Stock</th><th>Qty</th><th>Avg price</th><th>Price</th><th>Invested</th><th>Value</th><th>Gain</th><th>Today</th><th></th></tr></thead><tbody>
     ${hs.map((h) => `<tr><td><div class="name">${esc(h.name || h.symbol)}</div><div class="meta">${esc(h.symbol.replace('.NS', ' · NSE').replace('.BO', ' · BSE'))}</div></td>
-      <td>${h.qty}</td><td>${nav4(h.avgPrice)}</td><td>${nav4(h.price)}</td><td>${inr(h.invested)}</td><td>${inr(h.value)}</td>
+      <td>${priv() ? '••' : h.qty}</td><td>${nav4(h.avgPrice)}</td><td>${nav4(h.price)}</td><td>${inr(h.invested)}</td><td>${inr(h.value)}</td>
       <td class="${cls(h.gain)}">${signed(h.gain)}<div class="small">${pct(h.gainPct)}</div></td><td class="${cls(h.dayChange)}">${h.dayChange ? signed(h.dayChange) : '—'}</td>
       <td><div class="row-actions"><button class="icon-btn" data-act="edit-stock" data-id="${h.id}">${icon('edit')}</button><button class="icon-btn" data-act="del-stock" data-id="${h.id}">${icon('trash')}</button></div></td></tr>`).join('')}
     </tbody></table>` : '<div class="empty">No stocks added.</div>'}</div>`;
@@ -369,6 +376,19 @@ const VIEWS = {
     const g = state.settings.goal || { monthly: s.monthlySip || 5000, years: 10, ret: 12, step: 10 };
     return `
     <div class="head"><div><h1>Analyzer</h1><div class="sub">Checks your portfolio against simple rules, the Nifty 50 and this year's tax limits</div></div></div>
+    ${an.actions.length ? `<div class="panel"><div class="panel-head"><h2>Action board</h2><span class="note">Click a fund for its details</span></div>
+      <div class="board">${[['keep', 'Keep'], ['review', 'Review'], ['exit', 'Consider exiting']].map(([k, label]) => {
+        const items = an.actions.filter((a) => a.level === k);
+        return `<div class="lane ${k}"><h3><span class="dot"></span>${label} <span class="n">${items.length}</span></h3>
+          ${items.map((a) => `<div class="card-f" data-fund="${a.schemeCode}"><div class="top"><span>${esc(a.name)}</span><span>${inr(a.value)}</span></div><div class="cat">${esc(a.bucket)}</div>
+            <ul>${a.reasons.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>${a.note ? `<div class="warnline">${esc(a.note)}</div>` : ''}</div>`).join('') || '<div class="none">None</div>'}</div>`;
+      }).join('')}</div></div>` : ''}
+    ${an.amc.length ? `<div class="row half">
+      <div class="panel"><div class="panel-head"><h2>Fund houses</h2><span class="note">${an.amc.length} AMC${an.amc.length === 1 ? '' : 's'}</span></div>
+        ${an.amc.map((a) => `<div class="hbar"><span>${esc(a.name)}</span><div class="track"><i style="width:${(a.share * 100).toFixed(1)}%"></i></div><span class="p">${(a.share * 100).toFixed(0)}%</span></div>`).join('')}</div>
+      <div class="panel"><div class="panel-head"><h2>Best and worst</h2><span class="note">Return on your money in each fund</span></div>
+        ${(() => { const mx = Math.max(...an.ranked.map((r) => Math.abs(r.gainPct)), 0.01); return an.ranked.map((r) => `<div class="hbar click" data-fund="${r.schemeCode}" style="cursor:pointer"><span>${esc(r.name)}</span><div class="track"><i class="${r.gainPct >= 0 ? 'pos' : 'neg'}" style="width:${(Math.abs(r.gainPct) / mx) * 100}%"></i></div><span class="p ${cls(r.gainPct)}">${pct(r.gainPct, 1)}</span></div>`).join(''); })()}</div>
+    </div>` : ''}
     <div class="row two">
       <div class="panel"><div class="panel-head"><h2>Findings</h2><span class="note">${an.checks.length} item${an.checks.length === 1 ? '' : 's'}</span></div>
         <div class="checks">${an.checks.map(checkHTML).join('') || '<div class="muted">Add a few investments to get findings.</div>'}</div></div>
@@ -472,6 +492,7 @@ async function act(a, d) {
   const find = (arr) => arr.find((x) => x.id === d.id);
   switch (a) {
     case 'add-mf': return formMfTx(d.type || 'buy');
+    case 'import-cas': return importCas();
     case 'add-sip': return formSip();
     case 'edit-sip': return formSip(find(state.sips));
     case 'toggle-sip': {
@@ -656,7 +677,7 @@ function fundDetail(code) {
     <div class="panel-head" style="margin-top:18px"><h2>Transactions</h2><span class="note">${txs.length}</span></div>
     <table><thead><tr><th>Date</th><th>Type</th><th>Amount</th><th>NAV</th><th>Units</th><th></th></tr></thead><tbody>
     ${txs.map((t) => `<tr><td>${fmtDate(t.date)}</td><td>${t.type === 'sell' ? '<span class="tag warn">Redeemed</span>' : t.sipKey ? '<span class="tag">SIP</span>' : '<span class="tag">Purchase</span>'}</td>
-      <td>${inr(t.amount)}</td><td>${nav4(t.nav)}</td><td>${Number(t.units).toFixed(3)}</td><td><button class="icon-btn" data-del="${t.id}" title="Delete">${icon('trash')}</button></td></tr>`).join('')}
+      <td>${inr(t.amount)}</td><td>${nav4(t.nav)}</td><td>${units3(t.units)}</td><td><button class="icon-btn" data-del="${t.id}" title="Delete">${icon('trash')}</button></td></tr>`).join('')}
     </tbody></table>`, (root) => {
     const draw = () => {
       const from = rangeFrom(ui.navRange);
@@ -728,6 +749,106 @@ function formOther(ex = {}) {
   });
 }
 
+// ---------- CAS import ----------
+async function importCas() {
+  const file = await window.api.casPick();
+  if (!file) return;
+  let res = await window.api.casParse(file.path, null);
+  if (res.error === 'need-password') {
+    res = await askCasPassword(file);
+    if (!res) return;
+  }
+  if (res.error) return toast(res.message || "Couldn't read that PDF", true);
+  casPreview(file, res);
+}
+
+function askCasPassword(file) {
+  return new Promise((resolve) => {
+    openModal('Unlock your statement', `
+      <div class="form">
+        <div class="muted">${esc(file.name)} is password-protected. CAMS and KFintech statements usually use your <b>PAN in capitals</b> (for example ABCDE1234F), or the password you set when requesting it.</div>
+        <label>Password<input type="password" name="pw" autocomplete="off" spellcheck="false"/></label>
+        <div class="hint" id="pwErr">Used only to open the file on this laptop. It is never saved.</div>
+        <div class="foot"><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Unlock</button></div></div>`, (root) => {
+      const input = $('[name=pw]', root), btn = $('[data-save]', root);
+      const go = async () => {
+        if (!input.value) return;
+        busy(btn, true, 'Reading…');
+        const r = await window.api.casParse(file.path, input.value);
+        if (r.error === 'wrong-password') {
+          busy(btn, false, 'Unlock');
+          $('#pwErr', root).innerHTML = '<span class="neg">That password didn\'t work. Check capitals and try again.</span>';
+          input.select(); return;
+        }
+        input.value = '';
+        resolve(r);
+      };
+      btn.onclick = go;
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
+      $('[data-close]', root).onclick = () => { closeModal(); resolve(null); };
+    });
+  });
+}
+
+function casPreview(file, parsed) {
+  const held = {};
+  state.mfTx.forEach((t) => { held[t.schemeCode] = (held[t.schemeCode] || 0) + 1; });
+  const funds = parsed.funds;
+  const chosen = new Set(funds.filter((f) => f.schemeCode).map((f) => f.isin));
+  const row = (f, i) => {
+    const inv = f.txns.reduce((a, t) => a + (t.type === 'buy' ? t.amount : 0), 0) || f.costValue || 0;
+    const status = !f.schemeCode ? '<span class="tag warn">Not matched</span>'
+      : held[f.schemeCode] ? `<span class="tag">Replaces ${held[f.schemeCode]} entr${held[f.schemeCode] > 1 ? 'ies' : 'y'}</span>` : '<span class="tag pos">New</span>';
+    return `<tr>
+      <td style="width:28px"><input type="checkbox" data-i="${i}" ${chosen.has(f.isin) ? 'checked' : ''} ${f.schemeCode ? '' : 'disabled'}></td>
+      <td><div class="name">${esc(short(f.schemeName || f.name))}</div>
+        <div class="meta">${f.schemeCode ? `${esc(planOf(f.schemeName || f.name))} · matched by ${f.matchedBy === 'isin' ? 'ISIN' : 'name, please check'}` : `${esc(f.name)} · <button class="link" data-match="${i}">Choose the fund</button>`}</div>
+        <div class="match-slot" id="ms${i}"></div></td>
+      <td>${f.summaryOnly ? 'Summary only' : f.txns.length}</td>
+      <td>${units3(f.closingUnits ?? f.parsedUnits)} ${f.unitsMatch ? '' : `<div class="meta neg">we read ${units3(f.parsedUnits)}</div>`}</td>
+      <td>${inr(inv)}</td><td>${status}</td></tr>`;
+  };
+  const draw = () => openModal(`Import from CAS<div class="small muted" style="font-weight:400;margin-top:2px">${esc(file.name)}${parsed.period ? ` · ${fmtDate(parsed.period.from)} to ${fmtDate(parsed.period.to)}` : ''}</div>`, `
+    ${parsed.warnings.map((w) => `<div class="check watch"><div><div class="b">${esc(w)}</div></div></div>`).join('')}
+    ${funds.some((f) => f.partial) ? '<div class="check watch"><div><div class="b">Some funds were bought before this statement starts. Their earlier units are added at the statement\'s NAV, so invested amount and returns for them will be rough. For exact numbers, download a CAS for the period "Since inception".</div></div></div>' : ''}
+    ${funds.length ? `<table class="ptable"><thead><tr><th></th><th>Fund</th><th>Entries</th><th>Units</th><th>Invested</th><th>In Money Hub</th></tr></thead><tbody>${funds.map(row).join('')}</tbody></table>` : ''}
+    <p class="small muted" style="margin:14px 0 0">Ticked funds are replaced by the statement's transactions. Your SIP setups stay, and their months are linked to the statement so nothing is counted twice. Check the units against your PDF before importing.</p>
+    <div class="foot" style="margin-top:14px"><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Import ${chosen.size} fund${chosen.size === 1 ? '' : 's'}</button></div>`, (root) => {
+    $('[data-close]', root).onclick = closeModal;
+    $$('[data-i]', root).forEach((cb) => (cb.onchange = () => { const f = funds[+cb.dataset.i]; cb.checked ? chosen.add(f.isin) : chosen.delete(f.isin); $('[data-save]', root).textContent = `Import ${chosen.size} fund${chosen.size === 1 ? '' : 's'}`; }));
+    $$('[data-match]', root).forEach((b) => (b.onclick = () => {
+      const i = +b.dataset.match, slot = $('#ms' + i, root);
+      slot.innerHTML = `<div class="form" style="margin-top:8px">${pickerHTML}</div>`;
+      mountPicker(slot, (sch) => { if (!sch) return; const f = funds[i]; f.schemeCode = sch.schemeCode; f.schemeName = sch.schemeName; f.matchedBy = 'you'; chosen.add(f.isin); draw(); });
+      $('.scheme-q', slot).value = short(funds[i].name); $('.scheme-q', slot).dispatchEvent(new Event('input'));
+    }));
+    $('[data-save]', root).onclick = async (e) => {
+      if (!chosen.size) return toast('Tick at least one fund', true);
+      busy(e.target, true, 'Importing…');
+      const codes = funds.filter((f) => chosen.has(f.isin) && f.schemeCode).map((f) => String(f.schemeCode));
+      await pool(codes, 5, (c) => ensureHist(c).catch(() => null));
+      const stats = Core.applyCas(state, parsed, [...chosen]);
+      const added = Core.pendingSipTransactions(state, hist);
+      state.mfTx.push(...added);
+      save(); closeModal(); view = 'funds'; render();
+      toast(`Imported ${stats.funds} fund${stats.funds === 1 ? '' : 's'} · ${stats.txns} entries` + (stats.sipLinked ? ` · ${stats.sipLinked} SIP months linked` : ''));
+    };
+  }, true);
+  draw();
+}
+
+// ---------- privacy ----------
+function setPrivacy(on) {
+  state.settings.privacy = on; save();
+  paintPrivacy(); render();
+  if (!$('#modal').classList.contains('hidden')) closeModal();
+}
+function paintPrivacy() {
+  const b = $('#privBtn'); if (!b) return;
+  b.innerHTML = `${icon(priv() ? 'eyeoff' : 'eye')}${priv() ? 'Show amounts' : 'Hide amounts'}<span class="kbd">Ctrl H</span>`;
+  b.classList.toggle('on', priv());
+}
+
 // ---------- auto-update ----------
 let upd = null;
 function paintUpdate(u) {
@@ -769,12 +890,15 @@ window.api.updateState().then(paintUpdate);
 // ---------- boot ----------
 $('#refreshBtn').innerHTML = `${icon('refresh')}Update prices`;
 $('#refreshBtn').onclick = () => refreshAll();
+$('#privBtn').onclick = () => setPrivacy(!priv());
+document.addEventListener('keydown', (e) => { if (e.ctrlKey && (e.key === 'h' || e.key === 'H')) { e.preventDefault(); setPrivacy(!priv()); } });
 $$('#themeSeg button').forEach((b) => (b.onclick = () => { applyTheme(b.dataset.theme); save(); }));
 let rz; window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => AFTER[view]?.($('#main')), 120); });
 
 (async function init() {
   state = Core.migrate(await window.api.load());
   await applyTheme(state.settings.theme || 'light');
+  paintPrivacy();
   render();                       // 1. instant: last saved numbers
   await loadCachedHistories();    // 2. fast: histories from disk, no network
   render();

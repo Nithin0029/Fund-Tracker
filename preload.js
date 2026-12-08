@@ -14,5 +14,7 @@ contextBridge.exposeInMainWorld('api', {
   checkUpdate: () => ipcRenderer.invoke('update:check'),
   installUpdate: () => ipcRenderer.invoke('update:install'),
   onUpdate: (cb) => ipcRenderer.on('update:state', (_e, s) => cb(s)),
+  casPick: () => ipcRenderer.invoke('cas:pick'),
+  casParse: (file, password) => ipcRenderer.invoke('cas:parse', file, password),
   openDataFolder: () => ipcRenderer.invoke('data:openFolder'),
 });

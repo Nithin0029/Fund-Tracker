@@ -5,8 +5,9 @@ const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;
 const { setupUpdater } = require('./updater');
+const cas = require('./cas');
 
-const ALLOWED_HOSTS = ['api.mfapi.in', 'query1.finance.yahoo.com', 'query2.finance.yahoo.com'];
+const ALLOWED_HOSTS = ['portal.amfiindia.com', 'api.mfapi.in', 'query1.finance.yahoo.com', 'query2.finance.yahoo.com'];
 const NAV_FRESH_MS = 3 * 3600 * 1000;      // don't re-check a fund more than every 3 hours
 const SCHEMES_FRESH_MS = 7 * 86400 * 1000; // full fund list refreshed weekly
 
@@ -45,6 +46,14 @@ async function writeJSON(file, data) {
   const tmp = file + '.tmp';
   await fsp.writeFile(tmp, JSON.stringify(data));
   await fsp.rename(tmp, file);
+}
+
+async function getText(url, timeout = 45000) {
+  const u = new URL(url);
+  if (u.protocol !== 'https:' || !ALLOWED_HOSTS.includes(u.hostname)) throw new Error('Blocked host: ' + u.hostname);
+  const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 MoneyHub' }, signal: AbortSignal.timeout(timeout) });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return res.text();
 }
 
 async function getJSON(url, timeout = 15000) {
@@ -110,6 +119,63 @@ async function schemeList(force = false) {
   }
   return schemesMem.list;
 }
+
+// AMFI's daily NAV file maps every ISIN to its scheme code. Cached weekly.
+let isinMem = null;
+async function isinMap() {
+  const file = path.join(cacheDir(), 'isin.json');
+  if (!isinMem) isinMem = await readJSON(file);
+  if (isinMem && Date.now() - isinMem.fetchedAt < SCHEMES_FRESH_MS) return isinMem.map;
+  try {
+    const txt = await getText('https://portal.amfiindia.com/spages/NAVAll.txt');
+    const map = {};
+    for (const line of txt.split(/\r?\n/)) {
+      const p = line.split(';');
+      if (p.length < 6 || !/^\d+$/.test(p[0])) continue;
+      for (const isin of [p[1], p[2]]) if (/^INF[A-Z0-9]{9}$/.test((isin || '').trim())) map[isin.trim()] = [p[0], p[3].trim()];
+    }
+    isinMem = { map, fetchedAt: Date.now() };
+    await writeJSON(file, isinMem);
+  } catch (e) { if (!isinMem) throw e; }
+  return isinMem.map;
+}
+
+// Fallback when an ISIN isn't in AMFI's file (e.g. merged schemes): best name match in the fund list.
+const words = (s) => s.toLowerCase().replace(/[^a-z0-9& ]/g, ' ').split(/\s+/).filter((w) => w && !['fund', 'plan', 'option', 'the', 'of', 'mutual'].includes(w));
+function nameMatch(name, list) {
+  const want = new Set(words(name));
+  const direct = /direct/i.test(name), growth = !/idcw|dividend/i.test(name);
+  let best = null, bestScore = 0;
+  for (const [code, n] of list) {
+    if (/direct/i.test(n) !== direct || (!/idcw|dividend/i.test(n)) !== growth) continue;
+    const have = words(n);
+    const hit = have.filter((w) => want.has(w)).length;
+    const score = hit / Math.max(want.size, have.length);
+    if (score > bestScore) { bestScore = score; best = [code, n]; }
+  }
+  return bestScore >= 0.6 ? best : null;
+}
+
+ipcMain.handle('cas:pick', async () => {
+  const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+    title: 'Choose your CAS PDF (CAMS / KFintech)', filters: [{ name: 'PDF', extensions: ['pdf'] }], properties: ['openFile'],
+  });
+  return canceled || !filePaths.length ? null : { path: filePaths[0], name: path.basename(filePaths[0]) };
+});
+ipcMain.handle('cas:parse', async (_e, file, password) => {
+  let lines;
+  try { lines = await cas.pdfLines(await fsp.readFile(file), password); }
+  catch (e) { return { error: e.code || 'unreadable', message: e.message }; }
+  const parsed = cas.parseCAS(lines);
+  let map = {}, list = [];
+  try { map = await isinMap(); } catch { parsed.warnings.push("Couldn't download AMFI's ISIN list, so funds were matched by name. Check the matches below."); }
+  try { list = await schemeList(); } catch { /* offline */ }
+  for (const f of parsed.funds) {
+    const m = map[f.isin] || nameMatch(f.name, list);
+    if (m) { f.schemeCode = m[0]; f.schemeName = m[1]; f.matchedBy = map[f.isin] ? 'isin' : 'name'; }
+  }
+  return parsed;
+});
 
 ipcMain.handle('data:load', async () => readJSON(dataFile()));
 ipcMain.handle('data:save', async (_e, data) => {

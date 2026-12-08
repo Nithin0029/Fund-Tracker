@@ -173,7 +173,7 @@
         txCount: txs.length, lots, realised,
         ltUnits, ltGain: nav != null ? ltUnits * nav - ltCost : 0, stUnits: units - ltUnits,
         stGain: nav != null ? (units - ltUnits) * nav - (cost - ltCost) : 0, soonLT,
-        firstDate: [...txs].sort(byDate)[0].date,
+        firstDate: [...txs].sort(byDate)[0].date, house: fundHouse(info, info.name || first.schemeName),
       };
     }).filter((h) => h.units > 0.0005);
   }
@@ -298,6 +298,52 @@
     return { fv, invested };
   }
 
+  // Apply a parsed CAS. Each chosen fund's entries are replaced by the statement's transactions,
+  // and existing SIPs on those funds are linked to the matching statement entries so nothing is added twice.
+  function applyCas(state, parsed, chosen, today = todayISO()) {
+    const stats = { funds: 0, txns: 0, replaced: 0, sipLinked: 0 };
+    const periodFrom = parsed.period?.from || null, periodTo = parsed.period?.to || today;
+    for (const f of parsed.funds) {
+      if (!f.schemeCode || !chosen.includes(f.isin)) continue;
+      const code = String(f.schemeCode), info = state.cache.nav[code] || {};
+      const name = info.name || f.schemeName || f.name, category = info.category || '';
+      const before = state.mfTx.length;
+      state.mfTx = state.mfTx.filter((t) => t.schemeCode !== code);
+      stats.replaced += before - state.mfTx.length;
+      const add = [];
+      if (f.summaryOnly || f.partial) {
+        // Units held before the statement starts: book them once at cost (or statement NAV) on the start date.
+        const u = f.summaryOnly ? f.closingUnits : f.openingUnits;
+        const amt = f.summaryOnly && f.costValue ? f.costValue : u * (f.nav || 0);
+        if (u > 0 && amt > 0) add.push({ type: 'buy', date: periodFrom || today, amount: amt, units: u, source: 'cas-opening' });
+      }
+      for (const t of f.txns) add.push({ type: t.type, date: t.date, amount: t.amount, units: t.units, source: 'cas' });
+      for (const t of add) {
+        state.mfTx.push({ id: uid(), schemeCode: code, schemeName: name, category, type: t.type, date: t.date, navDate: t.date,
+          amount: round(t.amount, 2), units: round(t.units, 3), nav: round(t.amount / t.units, 4), source: t.source });
+      }
+      stats.funds++; stats.txns += add.length;
+      for (const sip of state.sips.filter((x) => x.schemeCode === code)) {
+        const free = state.mfTx.filter((t) => t.schemeCode === code && t.type === 'buy' && t.source === 'cas' && !t.sipKey);
+        const skipped = new Set(sip.skipped || []);
+        for (const { due, key } of sipDueDates(sip, periodTo)) {
+          const hit = free.find((t) => !t.sipKey && t.date >= addDays(due, -3) && t.date <= addDays(due, 7));
+          if (hit) { hit.sipKey = key; hit.sipId = sip.id; skipped.delete(key); stats.sipLinked++; }
+          else skipped.add(key); // the statement shows no instalment that month
+        }
+        sip.skipped = [...skipped];
+      }
+    }
+    state.settings.lastCas = { at: today, period: parsed.period || null, funds: stats.funds };
+    return stats;
+  }
+
+  function fundHouse(info, name = '') {
+    if (info && info.house) return info.house.replace(/\s*Mutual Fund$/i, '');
+    const m = String(name).match(/^(.*?)\s+(Large|Mid|Small|Flexi|Multi|Focused|Nifty|Sensex|ELSS|Tax|Value|Contra|Liquid|Overnight|Gilt|Corporate|Short|Banking|Balanced|Hybrid|Equity|Dynamic|Arbitrage|Gold|Silver|India|Bluechip|Emerging|Index)\b/i);
+    return m ? m[1] : String(name).split(' ').slice(0, 2).join(' ');
+  }
+
   function emptyState() {
     return { version: 2, mfTx: [], sips: [], stocks: [], others: [], cache: { nav: {}, prices: {} }, settings: { theme: 'light' } };
   }
@@ -316,7 +362,7 @@
     toISO, parseISO, todayISO, addDays, addYears, daysBetween, uid, round,
     navOnOrAfter, navOnOrBefore, sipDueDates, nextSipDate, pendingSipTransactions,
     xirr, cagr, drawdown, fifo, bucketOf, mfHoldings, stockHoldings, otherHoldings, summary,
-    mfSeries, benchmarkCompare, fyRange, sipFutureValue, emptyState, migrate,
+    mfSeries, benchmarkCompare, fyRange, applyCas, fundHouse, sipFutureValue, emptyState, migrate,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = Core;
   else root.Core = Core;
