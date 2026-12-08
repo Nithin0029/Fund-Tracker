@@ -34,7 +34,7 @@ const ICONS = {
 const icon = (n) => `<svg class="i" viewBox="0 0 24 24">${ICONS[n]}</svg>`;
 
 const NAV = [
-  ['dashboard', 'Overview'], ['funds', 'Mutual funds'], ['sips', 'SIPs'], ['stocks', 'Stocks'],
+  ['dashboard', 'Portfolio'], ['funds', 'Mutual funds'], ['sips', 'SIPs'], ['stocks', 'Stocks'],
   ['others', 'Gold & other'], ['analyzer', 'Analyzer'], ['settings', 'Settings'],
 ];
 
@@ -234,6 +234,21 @@ function lineChart(el, rows, series, { height = 260, fmt = compact, tipFmt = inr
   });
   $('#hov', el).addEventListener('mouseleave', () => { tip.classList.remove('on'); hx.setAttribute('visibility', 'hidden'); dots.forEach((d) => d.setAttribute('visibility', 'hidden')); });
 }
+function donut(items) {
+  const total = items.reduce((a, x) => a + x.value, 0);
+  if (!total) return '<div class="muted small">Nothing yet</div>';
+  const r = 52, C = 2 * Math.PI * r, gap = items.length > 1 ? 2 : 0;
+  let off = 0;
+  const arcs = items.map((it, i) => {
+    const len = (it.value / total) * C, seg = Math.max(len - gap, 0.5);
+    const el = `<circle r="${r}" cx="70" cy="70" fill="none" stroke="${SEG[i % SEG.length]}" stroke-width="20" stroke-dasharray="${seg} ${C - seg}" stroke-dashoffset="${-off}" transform="rotate(-90 70 70)"><title>${esc(it.name)}: ${((it.value / total) * 100).toFixed(1)}%</title></circle>`;
+    off += len; return el;
+  }).join('');
+  return `<div class="donut-wrap"><svg width="140" height="140" viewBox="0 0 140 140">${arcs}
+    <text x="70" y="66" text-anchor="middle" font-size="10.5" fill="var(--muted)" letter-spacing=".06em">TOTAL</text>
+    <text x="70" y="84" text-anchor="middle" font-size="15" font-weight="500" fill="var(--ink)">${compact(total)}</text></svg>
+    <div class="dlegend">${items.map((it, i) => `<div class="r"><i style="background:${SEG[i % SEG.length]}"></i><span>${esc(it.name)}</span><span class="p">${Math.round((it.value / total) * 100)}%</span></div>`).join('')}</div></div>`;
+}
 const SEG = ['var(--seg-1)', 'var(--seg-2)', 'var(--seg-3)', 'var(--seg-4)', 'var(--seg-5)', 'var(--seg-6)', 'var(--seg-7)'];
 function allocation(items) {
   const total = items.reduce((s, x) => s + x.value, 0);
@@ -263,48 +278,62 @@ const VIEWS = {
   dashboard() {
     const s = lastSum;
     const holdings = [
-      ...s.mf.map((h) => ({ id: h.schemeCode, kind: 'mf', name: short(h.schemeName), type: h.bucket, inv: h.cost, val: h.value, gain: h.gain, gp: h.gainPct, x: h.xirr })),
-      ...s.st.map((h) => ({ name: h.name || h.symbol, type: 'Stock', inv: h.invested, val: h.value, gain: h.gain, gp: h.gainPct, x: h.xirr })),
-      ...s.ot.map((h) => ({ name: h.name, type: h.category, inv: h.invested, val: h.value, gain: h.gain, gp: h.gainPct, x: h.xirr })),
+      ...s.mf.map((h) => ({ id: h.schemeCode, kind: 'mf', name: short(h.schemeName), type: h.bucket, val: h.value, gp: h.gainPct })),
+      ...s.st.map((h) => ({ name: h.name || h.symbol, type: 'Stock', val: h.value, gp: h.gainPct })),
+      ...s.ot.map((h) => ({ name: h.name, type: h.category, val: h.value, gp: h.gainPct })),
     ].sort((a, b) => b.val - a.val);
     if (!holdings.length) return `
-      <div class="head"><div><h1>Overview</h1><div class="sub">${new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })}</div></div></div>
+      <div class="head"><div><h1>Portfolio</h1><div class="sub">${new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })}</div></div></div>
       <div class="panel"><div class="empty" style="padding:48px 0">
         <div style="font-size:16px;color:var(--ink);font-weight:500">Start with your SIPs</div>
         <div style="margin-top:6px">Add each SIP with the date of its first instalment. Every past month is filled in for you.</div>
         <div class="actions" style="justify-content:center;margin-top:14px"><button class="btn" data-act="import-cas">${icon('upload')}Import CAS statement</button><button class="btn primary" data-act="add-sip">${icon('plus')}Add a SIP</button></div></div></div>`;
-    const upcoming = state.sips.map((x) => ({ ...x, next: Core.nextSipDate(x) })).filter((x) => x.next).sort((a, b) => (a.next < b.next ? -1 : 1));
     const an = Analyzer.analyze({ state, sum: s, histories: hist, bench });
+    // allocation by category across everything
+    const cat = {};
+    s.mf.forEach((h) => { cat[h.bucket] = (cat[h.bucket] || 0) + h.value; });
+    s.st.forEach((h) => { cat.Stocks = (cat.Stocks || 0) + h.value; });
+    s.ot.forEach((h) => { const k = h.category || 'Other'; cat[k] = (cat[k] || 0) + h.value; });
+    const cats = Object.entries(cat).map(([name, value]) => ({ name, value })).filter((c) => c.value > 0).sort((a, b) => b.value - a.value);
+    const midSmall = ((cat['Mid cap'] || 0) + (cat['Small cap'] || 0)) / (s.value || 1);
+    const lc = state.settings.lastCas;
+    const ranked = an.ranked;
+    const perfRow = (r) => `<div class="perf" data-fund="${r.schemeCode}"><span>${esc(r.name)}</span><span class="${cls(r.gainPct)}">${pct(r.gainPct, 1)}</span></div>`;
+    const lanes = [['keep', 'KEEP'], ['review', 'REVIEW'], ['exit', 'EXIT?']];
     return `
-    <div class="head"><div><h1>Overview</h1><div class="sub">${new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })}</div></div>
-      <div class="actions"><button class="btn" data-act="add-mf">${icon('plus')}Purchase</button><button class="btn primary" data-act="add-sip">${icon('plus')}New SIP</button></div></div>
-    <div class="hero">
-      <div class="main-val"><div class="k">Current value</div><div class="v">${inr(s.value)}</div>
-        <div class="s ${cls(s.dayChange)}">${s.dayChange ? `${signed(s.dayChange)} today` : '<span class="muted">No change today</span>'}</div></div>
-      <div><div class="k">Invested</div><div class="v">${inr(s.invested)}</div><div class="s muted">${s.monthlySip ? inr(s.monthlySip) + ' a month in SIPs' : 'No active SIPs'}</div></div>
-      <div><div class="k">Total gain</div><div class="v ${cls(s.gain)}">${signed(s.gain)}</div><div class="s ${cls(s.gain)}">${pct(s.gainPct)}</div></div>
-      <div><div class="k">Yearly return (XIRR)</div><div class="v ${cls(s.xirr)}">${s.xirr == null ? '—' : pct(s.xirr, 1)}</div><div class="s muted">All investments</div></div>
-    </div>
-    <div class="panel">
-      <div class="panel-head"><h2>Mutual funds over time</h2>
-        <div style="display:flex;gap:18px;align-items:center"><div class="legend-inline"><span style="--c:var(--chart-1)">Value</span><span class="dash" style="--c:var(--chart-2)">Invested</span></div>
-        ${segHTML(['3M', '6M', '1Y', '3Y', 'All'], ui.range, 'data-range')}</div></div>
-      <div class="chart" id="growthChart"></div>
-    </div>
-    <div class="row two">
-      <div class="panel"><div class="panel-head"><h2>Holdings</h2><span class="note">${holdings.length} total</span></div>
-        <table><thead><tr><th>Name</th><th>Invested</th><th>Value</th><th>Gain</th><th>XIRR</th></tr></thead><tbody>
-        ${holdings.map((r) => `<tr class="${r.kind ? 'click' : ''}" ${r.kind ? `data-fund="${r.id}"` : ''}><td><div class="name">${esc(r.name)}</div><div class="meta">${esc(r.type)}</div></td><td>${inr(r.inv)}</td><td>${inr(r.val)}</td>
-          <td class="${cls(r.gain)}">${signed(r.gain)}<div class="small">${pct(r.gp)}</div></td><td class="${cls(r.x)}">${r.x == null ? '—' : pct(r.x, 1)}</td></tr>`).join('')}
-        </tbody></table></div>
-      <div class="col">
-        <div class="panel"><div class="panel-head"><h2>Where your money is</h2></div>${allocation(s.allocation)}</div>
-        <div class="panel"><div class="panel-head"><h2>Next SIP dates</h2></div>
-          <div class="list">${upcoming.map((u) => `<div class="r"><div><div>${esc(short(u.schemeName))}</div><div class="small muted">${fmtDate(u.next)} · in ${Core.daysBetween(Core.todayISO(), u.next)} days</div></div><div>${inr(u.amount)}</div></div>`).join('') || '<div class="muted">No active SIPs</div>'}</div></div>
+    <div class="dash">
+      <div class="dash-head">
+        <div><h1>Portfolio</h1>
+          <div class="sub"><span class="badge">Live NAVs</span>&nbsp;&nbsp;·&nbsp;&nbsp;${lc ? `CAS imported ${fmtDate(lc.at, false)}` : 'No CAS imported yet'}&nbsp;&nbsp;·&nbsp;&nbsp;Saved on this laptop only</div></div>
+        <div class="actions">
+          <button class="pill ${priv() ? 'on' : ''}" data-act="privacy">Privacy mode <b>${priv() ? 'ON' : 'OFF'}</b><span class="sw"></span></button>
+          <button class="btn" data-act="import-cas">${icon('upload')}Import CAS</button>
+          <button class="btn primary" data-act="add-sip">${icon('plus')}New SIP</button></div>
       </div>
-    </div>
-    <div class="panel"><div class="panel-head"><h2>From the analyzer</h2><button class="link" data-go="analyzer">See all ${an.checks.length}</button></div>
-      <div class="checks cols">${an.checks.slice(0, 4).map(checkHTML).join('') || '<div class="muted">Nothing to flag right now.</div>'}</div></div>`;
+      <div class="stats5">
+        <div class="tile stat"><div class="k">Market value</div><div class="v">${inr(s.value)}</div><div class="s ${cls(s.dayChange)}">${s.dayChange ? signed(s.dayChange) + ' today' : '<span class="muted">No change today</span>'}</div></div>
+        <div class="tile stat"><div class="k">Absolute gain</div><div class="v ${cls(s.gain)}">${signed(s.gain)}</div><div class="s ${cls(s.gain)}">${pct(s.gainPct)} on ${inr(s.invested)}</div></div>
+        <div class="tile stat"><div class="k">XIRR</div><div class="v ${cls(s.xirr)}">${s.xirr == null ? '—' : pct(s.xirr, 1)}</div><div class="s muted">${an.benchCompare?.xirr != null ? `Nifty 50, same dates: ${pct(an.benchCompare.xirr, 1)}` : 'Yearly return on all money'}</div></div>
+        <div class="tile stat"><div class="k">Schemes / AMCs</div><div class="v">${s.mf.length} / ${an.amc.length}</div><div class="s muted">${[s.st.length && s.st.length + ' stock' + (s.st.length > 1 ? 's' : ''), s.ot.length && s.ot.length + ' other'].filter(Boolean).join(' · ') || 'Mutual funds only'}</div></div>
+        <div class="tile stat"><div class="k">Mid + small cap</div><div class="v">${Math.round(midSmall * 100)}%</div><div class="s muted">of everything you hold</div></div>
+      </div>
+      <div class="row3">
+        <div class="tile"><h2>Allocation by category</h2>${donut(cats)}</div>
+        <div class="tile"><h2>Fund house concentration <span class="note">${an.amc.length} AMC${an.amc.length === 1 ? '' : 's'}</span></h2>
+          <div class="scroll">${an.amc.map((x, i) => `<div class="hb"><span>${esc(x.name)}</span><div class="t"><i style="width:${(x.share / (an.amc[0]?.share || 1)) * 100}%;background:${SEG[i % SEG.length]}"></i></div><span class="p">${Math.round(x.share * 100)}%</span></div>`).join('') || '<div class="muted small">No funds yet</div>'}</div></div>
+        <div class="tile"><h2>Best &amp; worst <span class="note">return on your money</span></h2>
+          <div class="scroll">${ranked.length > 6 ? ranked.slice(0, 3).map(perfRow).join('') + '<div class="perf sep"></div>' + ranked.slice(-3).map(perfRow).join('') : ranked.map(perfRow).join('') || '<div class="muted small">No funds yet</div>'}</div></div>
+      </div>
+      <div class="row3b">
+        <div class="tile"><h2>Holdings <span class="note">${holdings.length}</span></h2>
+          <div class="scroll"><table class="mini"><thead><tr><th>Fund</th><th>Category</th><th>Value</th><th>Return</th></tr></thead><tbody>
+          ${holdings.map((r) => `<tr class="${r.kind ? 'click' : ''}" ${r.kind ? `data-fund="${r.id}"` : ''}><td title="${esc(r.name)}">${esc(r.name)}</td><td class="muted">${esc(r.type)}</td><td>${inr(r.val)}</td><td class="${cls(r.gp)}">${pct(r.gp, 1)}</td></tr>`).join('')}
+          </tbody></table></div></div>
+        <div class="tile"><h2>Action plan <button class="link small" data-go="analyzer" style="font-family:Plex,sans-serif">Why?</button></h2>
+          <div class="plan">${lanes.map(([k, label]) => { const items = an.actions.filter((x) => x.level === k); return `<div class="col"><b>${label}</b>${items.map((x) => `<button class="chip ${k}" data-fund="${x.schemeCode}" title="${esc(x.reasons.join(' '))}">${esc(x.name)}</button>`).join('') || '<div class="none">—</div>'}</div>`; }).join('')}</div></div>
+        <div class="tile"><h2>Portfolio history ${segHTML(['6M', '1Y', '3Y', 'All'], ui.range === '3M' ? '6M' : ui.range, 'data-range')}</h2><div class="chart" id="growthChart"></div></div>
+      </div>
+    </div>`;
   },
 
   funds() {
@@ -463,7 +492,7 @@ const AFTER = {
     const el = $('#growthChart', main); if (!el) return;
     const from = rangeFrom(ui.range);
     const rows = Core.mfSeries(state, hist).filter((r) => r.date >= from);
-    lineChart(el, rows, [{ key: 'value', label: 'Value', color: 'var(--chart-1)', fill: true }, { key: 'invested', label: 'Invested', color: 'var(--chart-2)', dash: true }]);
+    lineChart(el, rows, [{ key: 'value', label: 'Value', color: 'var(--chart-1)', fill: true }, { key: 'invested', label: 'Invested', color: 'var(--chart-2)', dash: true }], { height: Math.max(150, el.clientHeight - 4) });
   },
   analyzer(main) {
     const ids = ['gMonthly', 'gYears', 'gRet', 'gStep'];
@@ -493,6 +522,7 @@ async function act(a, d) {
   switch (a) {
     case 'add-mf': return formMfTx(d.type || 'buy');
     case 'import-cas': return importCas();
+    case 'privacy': return setPrivacy(!priv());
     case 'add-sip': return formSip();
     case 'edit-sip': return formSip(find(state.sips));
     case 'toggle-sip': {
@@ -888,6 +918,7 @@ window.api.onUpdate(paintUpdate);
 window.api.updateState().then(paintUpdate);
 
 // ---------- boot ----------
+$('.brand').innerHTML = '<svg viewBox="0 0 24 24" fill="none">' + Array.from({ length: 8 }, (_, i) => { const a = (i * Math.PI) / 8; return `<line x1="${12 + 3 * Math.cos(a)}" y1="${12 + 3 * Math.sin(a)}" x2="${12 + 10 * Math.cos(a)}" y2="${12 + 10 * Math.sin(a)}"/><line x1="${12 - 3 * Math.cos(a)}" y1="${12 - 3 * Math.sin(a)}" x2="${12 - 10 * Math.cos(a)}" y2="${12 - 10 * Math.sin(a)}"/>`; }).join('') + '</svg>Money Hub';
 $('#refreshBtn').innerHTML = `${icon('refresh')}Update prices`;
 $('#refreshBtn').onclick = () => refreshAll();
 $('#privBtn').onclick = () => setPrivacy(!priv());
