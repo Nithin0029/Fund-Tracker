@@ -8,7 +8,7 @@
   const inr = (n) => (MASK ? '₹ ••••' : '₹' + Math.round(n).toLocaleString('en-IN'));
   const pc = (n, dp = 1) => (n * 100).toFixed(dp) + '%';
 
-  function analyze({ state, sum, histories, bench, today = C.todayISO(), privacy = false }) {
+  function analyze({ state, sum, histories, bench, benches = {}, today = C.todayISO(), privacy = false }) {
     MASK = !!privacy;
     const checks = [];
     const push = (level, title, body) => checks.push({ level, title, body });
@@ -38,14 +38,17 @@
     const b3 = bench?.hist ? C.cagr(bench.hist, 3) : null;
     const funds = mf.map((h) => {
       const hist = histories[h.schemeCode];
-      return { ...h, r1: C.cagr(hist, 1), r3: C.cagr(hist, 3), r5: C.cagr(hist, 5), dd: C.drawdown(hist) };
+      // compare each fund with the index of its own category (falls back to the Nifty 50)
+      const own = benches[h.bucket] && benches[h.bucket].hist ? benches[h.bucket] : bench;
+      const ix = own?.hist ? { label: own.label || 'Nifty 50', r1: C.cagr(own.hist, 1), r3: C.cagr(own.hist, 3), r5: C.cagr(own.hist, 5) } : null;
+      const bxFlows = own?.hist ? C.benchmarkCompare({ mfTx: state.mfTx.filter((t) => t.schemeCode === h.schemeCode) }, own.hist, today) : null;
+      return { ...h, r1: C.cagr(hist, 1), r3: C.cagr(hist, 3), r5: C.cagr(hist, 5), dd: C.drawdown(hist), ix, ixSame: bxFlows };
     });
     for (const f of funds) {
       if (f.bucket === 'Debt' || f.bucket === 'Gold') continue;
-      if (f.r3 != null && b3 != null && f.r3 < b3 - 0.02) {
-        push('watch', `${short(f.schemeName)} has trailed the index over 3 years`,
-          `It returned ${pc(f.r3)} a year over 3 years against ${pc(b3)} for the Nifty 50 index fund. ` +
-          (/Small|Mid/.test(f.bucket) ? 'Small and mid cap funds can lag for long stretches and then catch up, so compare it with other funds in its own category before deciding anything.' : 'Worth comparing with other funds in the same category before your next SIP review.'));
+      if (f.r3 != null && f.ix?.r3 != null && f.r3 < f.ix.r3 - 0.02) {
+        push('watch', `${short(f.schemeName)} has trailed its index over 3 years`,
+          `It grew ${pc(f.r3)} a year over 3 years against ${pc(f.ix.r3)} for the ${f.ix.label} index fund, which you could buy for a much lower fee. One bad stretch isn't a verdict; check again in 6 months.`);
       }
       if (f.dd && f.dd.fromPeak < -0.15) {
         push('info', `${short(f.schemeName)} is ${pc(-f.dd.fromPeak, 0)} below its 1-year high`,
@@ -148,10 +151,14 @@
       const isEq = f.bucket !== 'Debt' && f.bucket !== 'Gold';
       const smallMid = /Small|Mid/.test(f.bucket);
       if (/regular/i.test(f.schemeName)) exit.push('Regular plan: the Direct plan of the same fund costs about 0.5–1.5% a year less.');
-      if (isEq && f.r3 != null && b3 != null) {
-        const gap = b3 - f.r3;
-        if (gap > 0.04 && f.r1 != null && b1 != null && f.r1 < b1 && !smallMid) exit.push(`Behind the Nifty 50 by ${(gap * 100).toFixed(1)} points a year over 3 years, and behind over the last year too.`);
-        else if (gap > 0.02) review.push(`Behind the Nifty 50 by ${(gap * 100).toFixed(1)} points a year over 3 years` + (smallMid ? ' (compare with other ' + f.bucket.toLowerCase() + ' funds before deciding).' : '.'));
+      const ix = f.ix;
+      if (isEq && f.r3 != null && ix?.r3 != null) {
+        const gap = ix.r3 - f.r3;
+        const sameIndex = ix.label !== 'Nifty 50' || !smallMid;
+        if (gap > 0.04 && f.r1 != null && ix.r1 != null && f.r1 < ix.r1 && sameIndex) exit.push(`Behind the ${ix.label} index by ${(gap * 100).toFixed(1)} points a year over 3 years, and behind over the last year too.`);
+        else if (gap > 0.02) review.push(`Behind the ${ix.label} index by ${(gap * 100).toFixed(1)} points a year over 3 years.`);
+      } else if (isEq && f.r3 == null && f.r1 != null && ix?.r1 != null && f.r1 < ix.r1 - 0.06) {
+        review.push(`Behind the ${ix.label} index by ${((ix.r1 - f.r1) * 100).toFixed(1)} points over the last year (too new for a 3-year view).`);
       }
       const twins = funds.filter((g) => g !== f && g.bucket === f.bucket && isEq && f.bucket !== 'Index');
       for (const g of twins) {
@@ -163,7 +170,7 @@
       if (f.dd && f.dd.fromPeak < -0.25) review.push(`Down ${pc(-f.dd.fromPeak, 0)} from its 1-year high.`);
       const level = exit.length ? 'exit' : review.length ? 'review' : 'keep';
       const reasons = exit.length ? exit.concat(review) : review.length ? review : [
-        f.r3 != null && b3 != null ? `Fund grew ${pc(f.r3)} a year over 3 years vs ${pc(b3)} for the Nifty 50.` : f.r1 != null && b1 != null ? `Fund grew ${pc(f.r1)} over the last year vs ${pc(b1)} for the Nifty 50.` : 'Nothing flagged by the rules.'];
+        f.r3 != null && ix?.r3 != null ? `Grew ${pc(f.r3)} a year over 3 years vs ${pc(ix.r3)} for the ${ix.label} index.` : f.r1 != null && ix?.r1 != null ? `Grew ${pc(f.r1)} over the last year vs ${pc(ix.r1)} for the ${ix.label} index.` : 'Nothing flagged by the rules.'];
       const note = level === 'exit' && f.stUnits > 0.001 ? `${f.stUnits.toFixed(1)} units are under a year old: selling those means 20% tax and usually a 1% exit load.` : null;
       return { schemeCode: f.schemeCode, name: short(f.schemeName), bucket: f.bucket, value: f.value, level, reasons, note };
     });

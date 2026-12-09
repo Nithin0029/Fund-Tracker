@@ -9,6 +9,8 @@ contextBridge.exposeInMainWorld('api', {
   setTheme: (t) => ipcRenderer.invoke('theme:set', t),
   exportBackup: (data) => ipcRenderer.invoke('backup:export', data),
   importBackup: () => ipcRenderer.invoke('backup:import'),
+  show: () => ipcRenderer.invoke('app:show'),
+  loginItem: (on) => ipcRenderer.invoke('app:login', on),
   version: () => ipcRenderer.invoke('app:version'),
   updateState: () => ipcRenderer.invoke('update:get'),
   checkUpdate: () => ipcRenderer.invoke('update:check'),

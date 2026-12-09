@@ -17,6 +17,7 @@ const cacheDir = () => path.join(dataDir(), 'cache');
 const navFile = (code) => path.join(cacheDir(), `nav-${String(code).replace(/\D/g, '')}.json`);
 
 let win;
+function showWin() { if (!win) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
 function createWindow() {
   const saved = readJSONSync(dataFile());
   const theme = saved?.settings?.theme || 'light';
@@ -31,7 +32,8 @@ function createWindow() {
     icon: path.join(__dirname, 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, spellcheck: false },
   });
-  win.once('ready-to-show', () => win.show());
+  const hidden = process.argv.includes('--hidden');
+  win.once('ready-to-show', () => { if (!hidden) win.show(); });
   win.loadFile('index.html');
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('https://')) shell.openExternal(url);
@@ -188,6 +190,11 @@ ipcMain.handle('mf:history', (_e, code, opts) => navHistory(code, opts));
 ipcMain.handle('mf:schemes', (_e, force) => schemeList(force));
 ipcMain.handle('net:json', (_e, url) => getJSON(url));
 ipcMain.handle('app:version', () => app.getVersion());
+ipcMain.handle('app:show', () => showWin());
+ipcMain.handle('app:login', (_e, on) => {
+  if (typeof on === 'boolean' && app.isPackaged) app.setLoginItemSettings({ openAtLogin: on, args: ['--hidden'] });
+  return app.isPackaged ? app.getLoginItemSettings({ args: ['--hidden'] }).openAtLogin : false;
+});
 ipcMain.handle('theme:set', (_e, t) => { nativeTheme.themeSource = t; return nativeTheme.shouldUseDarkColors; });
 
 ipcMain.handle('backup:export', async (_e, data) => {
@@ -209,10 +216,11 @@ ipcMain.handle('backup:import', async () => {
 ipcMain.handle('data:openFolder', async () => { await fsp.mkdir(dataDir(), { recursive: true }); shell.openPath(dataDir()); });
 
 // Only one copy of the app at a time (needed so an update can replace the running app cleanly).
+app.setAppUserModelId('in.nithelan.moneyhub'); // needed for Windows notifications
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+  app.on('second-instance', () => showWin());
   app.whenReady().then(() => { createWindow(); setupUpdater(() => win); });
 }
 app.on('window-all-closed', () => app.quit());

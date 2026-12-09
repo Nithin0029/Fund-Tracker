@@ -7,7 +7,14 @@ let state = Core.emptyState();
 let view = 'dashboard';
 const hist = {};          // schemeCode -> [[date, nav]] (from disk cache / network)
 let schemes = null;       // [[code, name]] full AMFI list for instant search
-let bench = null;         // { code, name, hist }
+let bench = null;         // { code, name, hist }  Nifty 50 index fund
+const benches = {};       // bucket -> { code, name, hist, label }  category index funds
+const BENCH_RULES = {
+  'Large cap': { label: 'Nifty 100', re: [/^(ICICI Prudential|UTI|Motilal Oswal|Navi) Nifty 100 Index Fund.*Direct.*Growth/i, /Nifty 100 Index Fund.*Direct.*Growth/i] },
+  'Mid cap': { label: 'Nifty Midcap 150', re: [/^Motilal Oswal Nifty Midcap 150 Index Fund.*Direct.*Growth/i, /Nifty Midcap 150 Index Fund.*Direct.*Growth/i] },
+  'Small cap': { label: 'Nifty Smallcap 250', re: [/^Nippon India Nifty Smallcap 250 Index Fund.*Direct.*Growth/i, /Nifty Smallcap 250 Index Fund.*Direct.*Growth/i] },
+  'Flexi / multi cap': { label: 'Nifty 500', re: [/^Motilal Oswal Nifty 500 Index Fund.*Direct.*Growth/i, /Nifty 500 Index Fund.*Direct.*Growth/i] },
+};
 const ui = { range: '1Y', navRange: '1Y' };
 
 // ---------- icons ----------
@@ -29,6 +36,7 @@ const ICONS = {
   chev: '<polyline points="9 18 15 12 9 6"/>',
   eye: '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>',
   eyeoff: '<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/>',
+  check: '<polyline points="20 6 9 17 4 12"/>',
   goals: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
   upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
 };
@@ -61,6 +69,7 @@ function compact(n) {
   if (a >= 1e3) return `${s}₹${(a / 1e3).toFixed(a >= 1e4 ? 0 : 1)}k`;
   return `${s}₹${Math.round(a)}`;
 }
+const assumedOf = (sipId) => state.mfTx.filter((t) => t.sipId === sipId && t.source === 'sip' && !t.confirmed);
 const ordinal = (n) => n + (['th', 'st', 'nd', 'rd'][((n % 100) - 20) % 10] || ['th', 'st', 'nd', 'rd'][n % 100] || 'th');
 
 // ---------- storage & ui helpers ----------
@@ -108,11 +117,15 @@ const allCodes = () => [...new Set([...state.mfTx.map((t) => t.schemeCode), ...s
 async function loadCachedHistories() {
   const codes = allCodes();
   if (state.settings.benchCode) codes.push(state.settings.benchCode);
+  const bc = Object.entries(state.settings.benchCodes || {});
+  bc.forEach(([, c]) => codes.push(c));
   const res = await Promise.all(codes.map((c) => window.api.navHistory(c, { cacheOnly: true }).catch(() => null)));
   res.forEach((d, i) => {
     if (!d) return;
-    if (codes[i] === state.settings.benchCode) bench = { code: d.code, name: d.meta?.name, hist: d.hist };
-    else setNavInfo(codes[i], d);
+    const cat = bc.find(([, c]) => c === codes[i]);
+    if (codes[i] === state.settings.benchCode) bench = { code: d.code, name: d.meta?.name, hist: d.hist, label: 'Nifty 50' };
+    if (cat) benches[cat[0]] = { code: d.code, name: d.meta?.name, hist: d.hist, label: BENCH_RULES[cat[0]]?.label || cat[0] };
+    if (codes[i] !== state.settings.benchCode && !cat) setNavInfo(codes[i], d);
   });
 }
 
@@ -168,7 +181,24 @@ async function loadBenchmark() {
     state.settings.benchCode = m[0];
   }
   const d = await window.api.navHistory(state.settings.benchCode);
-  bench = { code: d.code, name: d.meta?.name, hist: d.hist };
+  bench = { code: d.code, name: d.meta?.name, hist: d.hist, label: 'Nifty 50' };
+  // category indexes, only for categories you actually hold
+  const need = [...new Set(Core.mfHoldings(state, hist).map((h) => h.bucket))].filter((b) => BENCH_RULES[b]);
+  state.settings.benchCodes ||= {};
+  let list = null;
+  for (const b of need) {
+    if (!state.settings.benchCodes[b]) {
+      list ||= await loadSchemes();
+      let m = null;
+      for (const re of BENCH_RULES[b].re) { m = list.find(([, n]) => re.test(n) && !/regular|idcw/i.test(n)); if (m) break; }
+      if (!m) continue;
+      state.settings.benchCodes[b] = m[0];
+    }
+    try {
+      const x = await window.api.navHistory(state.settings.benchCodes[b]);
+      benches[b] = { code: x.code, name: x.meta?.name, hist: x.hist, label: BENCH_RULES[b].label };
+    } catch { /* keep Nifty 50 fallback */ }
+  }
 }
 async function ensureHist(code) {
   if (hist[code]) return hist[code];
@@ -289,7 +319,7 @@ const VIEWS = {
         <div style="font-size:16px;color:var(--ink);font-weight:500">Start with your SIPs</div>
         <div style="margin-top:6px">Add each SIP with the date of its first instalment. Every past month is filled in for you.</div>
         <div class="actions" style="justify-content:center;margin-top:14px"><button class="btn" data-act="import-cas">${icon('upload')}Import CAS statement</button><button class="btn primary" data-act="add-sip">${icon('plus')}Add a SIP</button></div></div></div>`;
-    const an = Analyzer.analyze({ state, sum: s, histories: hist, bench, privacy: priv() });
+    const an = Analyzer.analyze({ state, sum: s, histories: hist, bench, benches, privacy: priv() });
     // allocation by category across everything
     const cat = {};
     s.mf.forEach((h) => { cat[h.bucket] = (cat[h.bucket] || 0) + h.value; });
@@ -390,14 +420,16 @@ const VIEWS = {
     state.mfTx.forEach((t) => { if (t.sipId) counts[t.sipId] = (counts[t.sipId] || 0) + 1; });
     const active = state.sips.filter((x) => !x.endDate).reduce((a, x) => a + x.amount, 0);
     return `
+    ${(() => { const old = state.mfTx.filter((t) => t.sipKey && t.source === 'sip' && !t.confirmed && Core.daysBetween(t.date, Core.todayISO()) > 35).length; return old ? `<div class="banner">${old} SIP instalment${old > 1 ? 's were' : ' was'} added automatically more than a month ago and ${old > 1 ? 'haven\'t' : 'hasn\'t'} been confirmed. If one bounced (low balance, mandate issue), your returns are overstated. <button class="link" data-act="import-cas">Import your latest CAS</button> to check, or tick ✓ on a SIP once you've seen the debits in your bank.</div>` : ''; })()}
     <div class="head"><div><h1>SIPs</h1><div class="sub">${inr(active)} a month · instalments are added automatically at that day's NAV</div></div>
       <div class="actions"><button class="btn primary" data-act="add-sip">${icon('plus')}New SIP</button></div></div>
-    <div class="panel">${state.sips.length ? `<table><thead><tr><th>Fund</th><th>Amount</th><th>Date</th><th>Since</th><th>Paid</th><th>Next</th><th>Status</th><th></th></tr></thead><tbody>
+    <div class="panel">${state.sips.length ? `<table><thead><tr><th>Fund</th><th>Amount</th><th>Date</th><th>Since</th><th>Added</th><th>Confirmed</th><th>Next</th><th>Status</th><th></th></tr></thead><tbody>
     ${state.sips.map((s) => `<tr>
       <td><div class="name">${esc(short(s.schemeName))}</div><div class="meta">${esc(planOf(s.schemeName))}</div></td>
-      <td>${inr(s.amount)}</td><td>${ordinal(s.day)}</td><td>${fmtDate(s.startDate)}</td><td>${counts[s.id] || 0}</td><td>${s.endDate ? '—' : fmtDate(Core.nextSipDate(s), false)}</td>
+      <td>${inr(s.amount)}</td><td>${ordinal(s.day)}</td><td>${fmtDate(s.startDate)}</td><td>${counts[s.id] || 0}</td><td>${(() => { const a = assumedOf(s.id).length; return a ? `<span class="tag warn" title="Added automatically, not yet seen in a CAS">${(counts[s.id] || 0) - a} ✓ · ${a} assumed</span>` : `<span class="tag pos">All ✓</span>`; })()}</td><td>${s.endDate ? '—' : fmtDate(Core.nextSipDate(s), false)}</td>
       <td>${s.endDate ? `<span class="tag warn">Paused</span>` : '<span class="tag pos">Active</span>'}</td>
       <td><div class="row-actions">
+        ${assumedOf(s.id).length ? `<button class="icon-btn" data-act="confirm-sip" data-id="${s.id}" title="Mark the assumed instalments as paid">${icon('check')}</button>` : ''}
         <button class="icon-btn" data-act="edit-sip" data-id="${s.id}" title="Edit">${icon('edit')}</button>
         <button class="icon-btn" data-act="toggle-sip" data-id="${s.id}" title="${s.endDate ? 'Resume' : 'Pause'}">${icon(s.endDate ? 'play' : 'pause')}</button>
         <button class="icon-btn" data-act="del-sip" data-id="${s.id}" title="Delete">${icon('trash')}</button></div></td></tr>`).join('')}
@@ -432,7 +464,7 @@ const VIEWS = {
 
   analyzer() {
     const s = lastSum;
-    const an = Analyzer.analyze({ state, sum: s, histories: hist, bench, privacy: priv() });
+    const an = Analyzer.analyze({ state, sum: s, histories: hist, bench, benches, privacy: priv() });
     const mfVal = s.mf.reduce((a, h) => a + h.value, 0);
     const bc = an.benchCompare, mx = bc ? Math.max(mfVal, bc.value, 1) : 1;
     const t = an.tax;
@@ -463,13 +495,16 @@ const VIEWS = {
         : '<div class="muted">Needs an internet connection once to download the index history.</div>'}
       </div>
     </div>
-    <div class="panel"><div class="panel-head"><h2>Fund returns</h2><span class="note">Fund NAV growth per year, not your own return</span></div>
-      ${an.funds.length ? `<table><thead><tr><th>Fund</th><th>Your XIRR</th><th>1 year</th><th>3 years</th><th>5 years</th><th>From 1Y high</th><th>Worst fall (1Y)</th></tr></thead><tbody>
-      ${an.funds.map((f) => `<tr class="click" data-fund="${f.schemeCode}"><td><div class="name">${esc(short(f.schemeName))}</div><div class="meta">${esc(f.bucket)}</div></td>
-        <td class="${cls(f.xirr)}">${pct(f.xirr, 1)}</td><td class="${cls(f.r1)}">${pct(f.r1, 1)}</td><td class="${cls(f.r3)}">${pct(f.r3, 1)}</td><td class="${cls(f.r5)}">${pct(f.r5, 1)}</td>
-        <td class="${cls(f.dd?.fromPeak)}">${pct(f.dd?.fromPeak, 1)}</td><td class="${cls(f.dd?.maxDD)}">${pct(f.dd?.maxDD, 1)}</td></tr>`).join('')}
-      ${an.bench1 != null ? `<tr><td><div class="name muted">Nifty 50 index fund</div><div class="meta">Benchmark</div></td><td></td><td class="muted">${pct(an.bench1, 1)}</td><td class="muted">${pct(an.bench3, 1)}</td><td class="muted">${pct(Core.cagr(bench.hist, 5), 1)}</td><td class="muted">${pct(Core.drawdown(bench.hist)?.fromPeak, 1)}</td><td class="muted">${pct(Core.drawdown(bench.hist)?.maxDD, 1)}</td></tr>` : ''}
-      </tbody></table>` : '<div class="muted">No funds yet.</div>'}
+    <div class="panel"><div class="panel-head"><h2>Each fund vs its own index</h2><span class="note">Fund growth a year, compared with an index fund for the same category</span></div>
+      ${an.funds.length ? `<table><thead><tr><th>Fund</th><th>1 year</th><th>3 years</th><th>5 years</th><th>Its index</th><th>Index 1Y / 3Y</th><th>Your XIRR</th><th>Same money in index</th><th>From 1Y high</th></tr></thead><tbody>
+      ${an.funds.map((f) => { const ahead3 = f.r3 != null && f.ix?.r3 != null ? f.r3 - f.ix.r3 : null; return `<tr class="click" data-fund="${f.schemeCode}"><td><div class="name">${esc(short(f.schemeName))}</div><div class="meta">${esc(f.bucket)}</div></td>
+        <td class="${cls(f.r1)}">${pct(f.r1, 1)}</td><td class="${cls(f.r3)}">${pct(f.r3, 1)}${ahead3 != null ? `<div class="small ${cls(ahead3)}">${ahead3 >= 0 ? 'ahead' : 'behind'} ${Math.abs(ahead3 * 100).toFixed(1)} pts</div>` : ''}</td><td class="${cls(f.r5)}">${pct(f.r5, 1)}</td>
+        <td class="muted">${esc(f.ix?.label || '—')}</td><td class="muted">${pct(f.ix?.r1, 1)} / ${pct(f.ix?.r3, 1)}</td>
+        <td class="${cls(f.xirr)}">${pct(f.xirr, 1)}</td>
+        <td>${f.ixSame ? `${inr(f.ixSame.value)}<div class="small ${cls(f.value - f.ixSame.value)}">${f.value >= f.ixSame.value ? 'you\'re ahead' : 'index ahead'}</div>` : '—'}</td>
+        <td class="${cls(f.dd?.fromPeak)}">${pct(f.dd?.fromPeak, 1)}</td></tr>`; }).join('')}
+      </tbody></table>
+      <p class="small muted" style="margin:12px 0 0">Indexes are tracked with low-cost Direct index funds: Nifty 100 for large caps, Midcap 150, Smallcap 250 and Nifty 500 for flexi caps, falling back to the Nifty 50 when no index fund is found. "Same money in index" replays every rupee you put into that fund into its index fund on the same dates.</p>` : '<div class="muted">No funds yet.</div>'}
     </div>
     <div class="row half">
       <div class="panel"><div class="panel-head"><h2>Tax · ${t.fy.label}</h2><span class="note">Equity funds, FIFO</span></div>
@@ -509,6 +544,11 @@ const VIEWS = {
     <div class="panel" style="max-width:720px"><div class="panel-head"><h2>Updates</h2><span class="note" id="verNote"></span></div>
       <p class="muted" style="margin-top:0" id="updText">Checking…</p>
       <div class="actions"><button class="btn" data-act="check-update">Check for updates</button><button class="btn primary hidden" data-act="install-update" id="updInstall">Restart and update</button></div></div>
+    <div class="panel" style="max-width:720px"><div class="panel-head"><h2>Reminders</h2></div>
+      <p class="muted" style="margin-top:0">Windows notifications for things worth acting on: a SIP going out tomorrow, a goal reached, the tax-free gains window before 31 March, and when markets fall sharply. Never for daily price moves.</p>
+      <label class="check-row" style="padding:0"><input type="checkbox" id="setNotify" ${state.settings.notify !== false ? 'checked' : ''}/> Show reminders</label>
+      <label class="check-row" style="padding:6px 0 0"><input type="checkbox" id="setLogin"/> Start Money Hub quietly when Windows starts, so reminders arrive even if you haven't opened it</label>
+      <div class="actions" style="margin-top:12px"><button class="btn" data-act="test-notify">Send a test reminder</button></div></div>
     <div class="panel" style="max-width:720px"><div class="panel-head"><h2>Prices</h2></div>
       <p class="muted" style="margin-top:0">Fund NAVs come from AMFI (via mfapi.in) and are published each evening on working days. Full histories are saved on disk, so after the first download only the latest NAV is fetched. Stock prices come from Yahoo Finance.</p>
       <div class="actions"><button class="btn" data-act="force-refresh">Re-download all fund histories</button></div></div>
@@ -521,7 +561,13 @@ const VIEWS = {
 const checkHTML = (c) => `<div class="check ${c.level}"><div><div class="t">${esc(c.title)}</div><div class="b">${esc(c.body)}</div></div></div>`;
 
 const AFTER = {
-  settings() { window.api.updateState().then(paintUpdate); },
+  settings(main) {
+    window.api.updateState().then(paintUpdate);
+    const n = $('#setNotify', main), l = $('#setLogin', main);
+    n.onchange = () => { state.settings.notify = n.checked; save(); if (n.checked) checkReminders(true); };
+    window.api.loginItem().then((on) => (l.checked = !!on));
+    l.onchange = async () => { l.checked = await window.api.loginItem(l.checked); toast(l.checked ? 'Money Hub will start with Windows' : 'Turned off'); };
+  },
   dashboard(main) {
     const el = $('#growthChart', main); if (!el) return;
     const from = rangeFrom(ui.range);
@@ -568,6 +614,11 @@ async function act(a, d) {
     case 'privacy': return setPrivacy(!priv());
     case 'add-sip': return formSip();
     case 'edit-sip': return formSip(find(state.sips));
+    case 'confirm-sip': {
+      const list = assumedOf(d.id);
+      if (!(await confirmBox(`Mark ${list.length} instalment${list.length > 1 ? 's' : ''} as paid? Do this once you've seen the debits in your bank statement.`, 'Mark as paid'))) return;
+      list.forEach((t) => (t.confirmed = true)); save(); return render();
+    }
     case 'toggle-sip': {
       const s = find(state.sips);
       if (s.endDate) { s.endDate = null; s.startDate = Core.todayISO(); toast('SIP resumed'); }
@@ -599,6 +650,7 @@ async function act(a, d) {
     case 'open-folder': return window.api.openDataFolder();
     case 'check-update': { const r = await window.api.checkUpdate(); paintUpdate(r); if (r.status === 'latest') toast('You have the latest version'); return; }
     case 'install-update': return installUpdate();
+    case 'test-notify': return notify('Reminders are on', 'This is how Money Hub will remind you about SIPs, goals and tax deadlines.', 'test-' + Date.now());
     case 'force-refresh': return refreshAll({ force: true });
     case 'reset':
       if (!(await confirmBox('Delete all data? Export a backup first if you might want it back.', 'Delete everything', true))) return;
@@ -750,7 +802,7 @@ function fundDetail(code) {
     <div class="panel-head" style="margin-top:18px"><h2>Transactions <span class="note" style="font-family:Plex,sans-serif">${txs.length}</span></h2>
       <div class="actions"><button class="btn" data-fadd>${icon('plus')}Add entry</button><button class="btn" data-fswitch>Change fund</button><button class="btn danger" data-fdel>${icon('trash')}Delete fund</button></div></div>
     <table><thead><tr><th>Date</th><th>Type</th><th>Amount</th><th>NAV</th><th>Units</th><th></th></tr></thead><tbody>
-    ${txs.map((t) => `<tr><td>${fmtDate(t.date)}</td><td>${t.type === 'sell' ? '<span class="tag warn">Redeemed</span>' : t.sipKey ? '<span class="tag">SIP</span>' : '<span class="tag">Purchase</span>'}</td>
+    ${txs.map((t) => `<tr><td>${fmtDate(t.date)}</td><td>${t.type === 'sell' ? '<span class="tag warn">Redeemed</span>' : t.sipKey ? (t.source === 'sip' && !t.confirmed ? '<span class="tag warn" title="Added automatically; not yet confirmed by a CAS">SIP · assumed</span>' : '<span class="tag">SIP ✓</span>') : '<span class="tag">Purchase</span>'}</td>
       <td>${inr(t.amount)}</td><td>${nav4(t.nav)}</td><td>${units3(t.units)}</td><td><div class="row-actions"><button class="icon-btn" data-edit="${t.id}" title="Edit">${icon('edit')}</button><button class="icon-btn" data-del="${t.id}" title="Delete">${icon('trash')}</button></div></td></tr>`).join('')}
     </tbody></table>`, (root) => {
     const draw = () => {
@@ -1041,6 +1093,39 @@ function casPreview(file, parsed) {
   draw();
 }
 
+// ---------- reminders (Windows notifications) ----------
+function notify(title, body, key) {
+  if (state.settings.notify === false) return false;
+  state.settings.notified ||= {};
+  if (key && state.settings.notified[key]) return false;
+  try {
+    const n = new Notification(title, { body: priv() ? body.replace(/₹[\d,]+/g, '₹ ••••') : body, silent: false });
+    n.onclick = () => window.api.show();
+  } catch { return false; }
+  if (key) { state.settings.notified[key] = Core.todayISO(); save(); }
+  return true;
+}
+function checkReminders() {
+  if (state.settings.notify === false) return;
+  const today = Core.todayISO();
+  // forget keys older than 400 days
+  for (const [k, d] of Object.entries(state.settings.notified || {})) if (Core.daysBetween(d, today) > 400) delete state.settings.notified[k];
+  for (const sp of state.sips) {
+    const next = Core.nextSipDate(sp, today);
+    if (next && Core.daysBetween(today, next) === 1) notify('SIP goes out tomorrow', `₹${inrF.format(sp.amount)} for ${short(sp.schemeName)} on ${fmtDate(next, false)}. Keep the balance in your bank so it doesn't bounce.`, `sipdue:${sp.id}:${next}`);
+  }
+  const sum = Core.summary(state, hist);
+  for (const g of state.goals || []) {
+    const st = Core.goalStatus(g, state, sum, today);
+    if (st.status === 'reached') notify(`Goal reached: ${g.name}`, `You've got ₹${inrF.format(Math.round(st.target))} set aside. Well done.`, `goal:${g.id}`);
+  }
+  const an = Analyzer.analyze({ state, sum, histories: hist, bench, benches });
+  const md = today.slice(5);
+  if (md >= '02-15' && md <= '03-25' && an.tax.harvest > 5000) notify('Tax-free gains window closes 31 March', `You can book about ₹${inrF.format(Math.round(an.tax.harvest))} of long-term gains tax-free this financial year. Open Money Hub → Analyzer to see how.`, `harvest:${an.tax.fy.label}`);
+  const dd = bench?.hist ? Core.drawdown(bench.hist) : null;
+  if (dd && dd.fromPeak < -0.1) notify('Markets are down from their high', `The Nifty 50 is ${Math.round(-dd.fromPeak * 100)}% below its 1-year high. Your SIPs are buying more units for the same money. Stopping them now is the most common costly mistake.`, `fall:${today.slice(0, 7)}`);
+}
+
 // ---------- privacy ----------
 function setPrivacy(on) {
   state.settings.privacy = on; save();
@@ -1110,4 +1195,6 @@ let rz; window.addEventListener('resize', () => { clearTimeout(rz); rz = setTime
   const stale = !state.settings.lastRefresh || Date.now() - state.settings.lastRefresh > 30 * 60 * 1000;
   if (stale) refreshAll({ quiet: true }); // 3. background: only what changed
   loadSchemes().catch(() => {});  // warm up fund search
+  setTimeout(checkReminders, 20000);
+  setInterval(() => { refreshAll({ quiet: true }).then(checkReminders); }, 60 * 60 * 1000); // hourly while open
 })();
