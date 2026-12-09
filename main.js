@@ -271,6 +271,18 @@ ipcMain.handle('file:savePdf', async (_e, html, name) => {
     return filePath;
   } finally { w.destroy(); }
 });
+ipcMain.handle('file:openText', async (_e, title, exts = ['csv']) => {
+  const { canceled, filePaths } = await dialog.showOpenDialog(win, { title, filters: [{ name: exts.join(', ').toUpperCase(), extensions: exts }], properties: ['openFile'] });
+  if (canceled || !filePaths.length) return null;
+  const st = await fsp.stat(filePaths[0]);
+  if (st.size > 20 * 1024 * 1024) throw new Error('File is too large');
+  return { name: path.basename(filePaths[0]), text: (await fsp.readFile(filePaths[0], 'utf8')).replace(/^\ufeff/, '') };
+});
+ipcMain.handle('mf:isinLookup', async (_e, isins) => {
+  let map = {};
+  try { map = await isinMap(); } catch { return {}; }
+  return Object.fromEntries(isins.filter((i) => map[i]).map((i) => [i, map[i]]));
+});
 ipcMain.handle('data:openFolder', async () => { await fsp.mkdir(dataDir(), { recursive: true }); shell.openPath(dataDir()); });
 
 // Only one copy of the app at a time (needed so an update can replace the running app cleanly).

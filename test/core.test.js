@@ -204,3 +204,41 @@ console.log('all tests passed');
   assert(Math.abs(ix[2][1] - 90) < 1e-9, '10% real fall');
   console.log('flow index tests passed');
 }
+{
+  const t = C.emptyState();
+  t.mfTx.push({ schemeCode: 'e', schemeName: 'Axis ELSS Tax Saver Fund', category: 'Equity Scheme - ELSS', type: 'buy', date: '2026-05-10', amount: 12000, units: 100 });
+  t.assets.push({ type: 'PPF', method: 'recurring', name: 'PPF', rate: 7.1, plan: { amount: 5000, every: 'month', from: '2026-01-05' } });
+  t.policies.push({ type: 'Term insurance', name: 'Term', premium: 9000, frequency: 'yearly', nextDue: '2025-06-01' }, { type: 'Health insurance', name: 'H', premium: 14000, frequency: 'yearly', nextDue: '2025-09-01' });
+  const ty = C.taxYear(t, '2026-06-01', '2027-03-31');
+  assert.equal(ty.fy.label, 'FY 2026-27');
+  assert.equal(ty.s123Items.find((x) => /ELSS/.test(x.name)).amount, 12000);
+  assert.equal(ty.s123Items.find((x) => x.name === 'PPF').amount, 60000); // Apr 2026 – Mar 2027: 12 deposits
+  assert.equal(ty.s123Items.find((x) => /Life/.test(x.name)).amount, 9000); // due 1 Jun 2026, counted in the current year
+  assert.equal(ty.health, 14000);
+  console.log('tax year tests passed');
+}
+{
+  const rows = C.parseCSV('Date,Fund,Type,Amount,Units\r\n05/09/2024,"Canara Robeco Large Cap Fund - Direct Plan - Growth",SIP,"3,000",50.9\n10-Oct-2026,118269,Redemption,5000,\n2026-11-05,INF760K01EI4,Purchase,₹2500,\n,,,\n');
+  const r = C.readSheet(rows);
+  assert.equal(r.items.length, 3, JSON.stringify(r));
+  assert.equal(r.items[0].date, '2024-09-05'); assert.equal(r.items[0].amount, 3000); assert.equal(r.items[0].units, 50.9);
+  assert.equal(r.items[1].type, 'sell'); assert.equal(r.items[1].date, '2026-10-10'); assert.equal(r.items[1].units, null);
+  assert.equal(r.items[2].amount, 2500);
+  assert.equal(C.parseDateAny('31-12-2025'), '2025-12-31');
+  console.log('sheet import tests passed');
+}
+{
+  assert.equal(C.parseDateAny('31-02-2024'), null);
+  assert.equal(C.parseDateAny('2024-09-05 00:00:00'), '2024-09-05');
+  assert.equal(C.parseDateAny('05/09/24'), '2024-09-05');
+  const us = C.readSheet(C.parseCSV('Date,Fund,Amount\n9/25/2024,X,100\n10/1/2024,X,100\n'));
+  assert.equal(us.items[0].date, '2024-09-25'); assert.equal(us.items[1].date, '2024-10-01');
+  const hdr = C.readSheet(C.parseCSV('NAV Date,Date,Fund House,Scheme Type,Scheme Name,Current Value,Amount,Type\n2024-01-01,2024-02-02,Canara Robeco,Equity,Canara Robeco Large Cap Fund,999,500,Purchase\n'));
+  assert.equal(hdr.items[0].fund, 'Canara Robeco Large Cap Fund'); assert.equal(hdr.items[0].date, '2024-02-02'); assert.equal(hdr.items[0].amount, 500);
+  const par = C.readSheet(C.parseCSV('Date,Fund,Amount,Type\n2024-01-01,X,(500),\n2024-01-02,X,10,Stamp Duty\n'));
+  assert.equal(par.items.length, 1); assert.equal(par.items[0].type, 'sell');
+  // premium on renewal date counts; future instalments of this year don't
+  const t2 = C.emptyState(); t2.policies.push({ type: 'Health insurance', name: 'H', premium: 100, frequency: 'monthly', nextDue: '2026-04-10', renewal: '2027-04-10' });
+  assert.equal(C.taxYear(t2, '2026-06-01', '2026-12-15').health, 900); // Apr..Dec 2026
+  console.log('v3.4 review fixes verified');
+}

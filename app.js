@@ -15,7 +15,7 @@ const BENCH_RULES = {
   'Small cap': { label: 'Nifty Smallcap 250', re: [/^Nippon India Nifty Smallcap 250 Index Fund.*Direct.*Growth/i, /Nifty Smallcap 250 Index Fund.*Direct.*Growth/i] },
   'Flexi / multi cap': { label: 'Nifty 500', re: [/^Motilal Oswal Nifty 500 Index Fund.*Direct.*Growth/i, /Nifty 500 Index Fund.*Direct.*Growth/i] },
 };
-const ui = { range: '1Y', navRange: '1Y', month: null, calDays: 90 };
+const ui = { range: '1Y', navRange: '1Y', month: null, calDays: 90, fy: null };
 // Asset types for the net-worth view. method decides how the value is worked out (see core.assetValue).
 const ASSET_TYPES = {
   'Fixed deposit': { group: 'Deposits & bonds', method: 'deposit', compounding: 4, rate: 7 },
@@ -88,6 +88,7 @@ const ICONS = {
   eyeoff: '<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/>',
   review: '<rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>',
   plan: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>',
+  tax: '<path d="M4 2h16v20l-3-2-3 2-2-2-2 2-3-2-3 2V2z"/><line x1="8" y1="8" x2="16" y2="8"/><line x1="8" y1="12" x2="16" y2="12"/>',
   calendar: '<rect x="3" y="4" width="18" height="17" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><circle cx="8" cy="14" r="1"/><circle cx="12" cy="14" r="1"/><circle cx="16" cy="14" r="1"/>',
   insurance: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
   check: '<polyline points="20 6 9 17 4 12"/>',
@@ -97,7 +98,7 @@ const ICONS = {
 const icon = (n) => `<svg class="i" viewBox="0 0 24 24">${ICONS[n]}</svg>`;
 
 const NAV = [
-  ['dashboard', 'Portfolio'], ['networth', 'Net worth'], ['goals', 'Goals'], ['review', 'Monthly review'], ['plan', 'Plan & journal'], ['calendar', 'Calendar'], ['insurance', 'Insurance'], ['funds', 'Mutual funds'], ['sips', 'SIPs'], ['stocks', 'Stocks'],
+  ['dashboard', 'Portfolio'], ['networth', 'Net worth'], ['goals', 'Goals'], ['review', 'Monthly review'], ['plan', 'Plan & journal'], ['tax', 'Tax'], ['calendar', 'Calendar'], ['insurance', 'Insurance'], ['funds', 'Mutual funds'], ['sips', 'SIPs'], ['stocks', 'Stocks'],
   ['others', 'Gold & other'], ['analyzer', 'Analyzer'], ['settings', 'Settings'],
 ];
 
@@ -516,6 +517,38 @@ const VIEWS = {
     <p class="disclaimer">Property, vehicles and some deposits are estimates from the rates you set. Update property with a recent valuation now and then, and EPF/PPF with the balance from your passbook. Gold uses the international price × USD/INR plus India's import duty (${state.settings.metalDuty ?? 15}%, editable in Settings).</p>`;
   },
 
+  tax() {
+    const today = Core.todayISO(), cur = Core.fyRange(today);
+    const starts = [0, 1, 2].map((k) => Core.addYears(cur.start, -k));
+    const fyS = ui.fy || cur.start, ty = Core.taxYear(state, fyS, today);
+    const an = Analyzer.analyze({ state, sum: lastSum, histories: hist, bench, benches, privacy: priv() });
+    const isCur = fyS === cur.start;
+    const label = (st) => { const y = +st.slice(0, 4); return y >= 2026 ? `Tax year ${y}-${String(y + 1).slice(2)}` : `FY ${y}-${String(y + 1).slice(2)}`; };
+    const lt = Math.max(0, ty.ltcg), taxLt = Math.max(0, lt - 125000) * 0.125, taxSt = Math.max(0, ty.stcg) * 0.2;
+    return `
+    <div class="head"><div><h1>Tax</h1><div class="sub">${label(fyS)} · ${fmtDate(ty.fy.start)} to ${fmtDate(ty.fy.end)}${isCur ? ' (so far)' : ''}</div></div>
+      <div class="actions"><select class="sel" id="fySel">${starts.map((st) => `<option value="${st}" ${st === fyS ? 'selected' : ''}>${label(st)}</option>`).join('')}</select><button class="btn" data-act="export-gains">Capital gains report (CSV)</button></div></div>
+    <div class="stats5" style="grid-template-columns:repeat(4,1fr)">
+      <div class="tile stat"><div class="k">Long-term gains booked</div><div class="v ${cls(ty.ltcg)}">${signed(ty.ltcg)}</div><div class="s muted">${inr(Math.max(0, 125000 - lt))} of the ₹1.25 lakh tax-free limit left</div></div>
+      <div class="tile stat"><div class="k">Short-term gains booked</div><div class="v ${cls(ty.stcg)}">${signed(ty.stcg)}</div><div class="s muted">taxed at 20%</div></div>
+      <div class="tile stat"><div class="k">Rough tax on these gains</div><div class="v">${inr(taxLt + taxSt)}</div><div class="s muted">before cess and surcharge</div></div>
+      <div class="tile stat"><div class="k">Other / debt fund gains</div><div class="v ${cls(ty.other)}">${signed(ty.other)}</div><div class="s muted">usually taxed at your slab rate</div></div>
+    </div>
+    ${isCur && an.tax.harvest > 1000 ? `<div class="calm" style="border-left-color:var(--accent)"><h2>You can still book about ${inr(an.tax.harvest)} of gains tax-free</h2><p>Long-term gains on equity funds up to ₹1.25 lakh a year aren't taxed. Selling units held over a year and buying them back before 31 March resets your cost, so this part of your gain is never taxed. Mind the exit load (usually none after a year) and keep the units' new dates in mind.</p></div>` : ''}
+    <div class="row half" style="margin-top:16px">
+      <div class="panel"><div class="panel-head"><h2>Sales this year</h2><span class="note">${ty.gains.length} lot${ty.gains.length === 1 ? '' : 's'}, matched first-in-first-out</span></div>
+        ${ty.gains.length ? `<table><thead><tr><th>Fund</th><th>Bought</th><th>Sold</th><th>Gain</th><th>Type</th></tr></thead><tbody>${ty.gains.map((g) => `<tr><td>${esc(short(g.name))}</td><td>${fmtDate(g.buyDate, true)}</td><td>${fmtDate(g.date, false)}</td><td class="${cls(g.gain)}">${signed(g.gain)}</td><td class="small muted">${esc(g.term)}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">No sales this year.</div>'}</div>
+      <div class="panel"><div class="panel-head"><h2>Tax-saving investments</h2><span class="note">only if you choose the old regime</span></div>
+        <div class="kv">${ty.s123Items.map((x) => `<div class="k">${esc(x.name)}</div><div class="v">${inr(x.amount)}</div>`).join('') || '<div class="k muted">Nothing found yet</div><div class="v"></div>'}
+          <div class="sep"></div><div class="k"><b>Section 123 (was 80C)</b></div><div class="v"><b>${inr(Math.min(ty.s123, ty.s123Limit))}</b> <span class="small muted">of ${inr(ty.s123Limit)}</span></div>
+          <div class="k">Health insurance, Section 126 (was 80D)</div><div class="v">${inr(Math.min(ty.health, ty.healthLimit))} <span class="small muted">of ${inr(ty.healthLimit)}</span></div></div>
+        <div class="g-bar" style="margin-top:12px"><i style="width:${Math.min(100, (ty.s123 / ty.s123Limit) * 100)}%"></i></div>
+        <div class="form" style="margin-top:12px;max-width:340px"><label>Other Section 123 items this year (₹): EPF own share, home-loan principal, tuition fees<input type="number" id="taxExtra" min="0" step="500" value="${state.settings.taxExtra?.[fyS] || ''}"/></label></div>
+        <p class="small muted" style="margin:12px 0 0">From 1 April 2026 the Income-tax Act, 2025 renamed these sections; the limits stayed the same. The new tax regime is the default and doesn't allow them, so they only help if you opt for the old regime. Counted from your ELSS purchases, PPF/SSY/NSC entries and life-insurance premiums paid so far this year (PPF counts regular deposits since your last passbook update). Add your EPF own share and anything else below. Health cover limit shown is for yourself and family under 60.</p></div>
+    </div>
+    <p class="disclaimer">Tax figures are estimates from your entries, for planning. Check them against your CAS capital-gains statement and Form 26AS/AIS before filing, or ask a tax professional.</p>`;
+  },
+
   calendar() {
     const today = Core.todayISO(), ev = Core.upcomingEvents(state, today, ui.calDays);
     const COL = { sip: 'var(--seg-2)', emi: 'var(--neg)', maturity: 'var(--pos)', premium: 'var(--warn)', goal: 'var(--accent)', journal: 'var(--seg-3)', tax: 'var(--seg-1)', info: 'var(--muted)' };
@@ -701,7 +734,7 @@ const VIEWS = {
     const t = hs.reduce((a, h) => ({ c: a.c + h.cost, v: a.v + h.value, d: a.d + h.dayChange }), { c: 0, v: 0, d: 0 });
     return `
     <div class="head"><div><h1>Mutual funds</h1><div class="sub">${hs.length} fund${hs.length === 1 ? '' : 's'} · ${inr(t.v)} · <span class="${cls(t.v - t.c)}">${signed(t.v - t.c)}</span> · click a fund to view or edit it</div></div>
-      <div class="actions"><button class="btn" data-act="import-cas">${icon('upload')}Import CAS</button><button class="btn" data-act="add-mf" data-type="sell">Redeem</button><button class="btn primary" data-act="add-mf" data-type="buy">${icon('plus')}Purchase</button></div></div>
+      <div class="actions"><button class="btn" data-act="import-cas">${icon('upload')}Import CAS</button><button class="btn" data-act="import-sheet">Import spreadsheet</button><button class="btn" data-act="add-mf" data-type="sell">Redeem</button><button class="btn primary" data-act="add-mf" data-type="buy">${icon('plus')}Purchase</button></div></div>
     <div class="panel">${hs.length ? `<table><thead><tr><th>Fund</th><th>Units</th><th>Avg cost</th><th>NAV</th><th>Invested</th><th>Value</th><th>Gain</th><th>Today</th><th>XIRR</th></tr></thead><tbody>
     ${hs.map((h) => `<tr class="click" data-fund="${h.schemeCode}">
       <td><div class="name">${esc(short(h.schemeName))}</div><div class="meta">${esc(h.bucket)} · ${esc(planOf(h.schemeName))}</div></td>
@@ -840,6 +873,9 @@ const VIEWS = {
       <div class="actions" style="flex-wrap:wrap"><button class="btn primary" data-act="bk-now">Back up now</button><button class="btn" data-act="bk-dir">Change folder</button><button class="btn" data-act="bk-open">Open folder</button>
         <label class="check-row" style="padding:0 0 0 6px"><input type="checkbox" id="bkOn" ${state.settings.autoBackup === false ? '' : 'checked'}/> Back up automatically</label></div>
       <div id="bkList" style="margin-top:14px"></div></div>
+    <div class="panel" style="max-width:720px"><div class="panel-head"><h2>Bring in data from a spreadsheet</h2></div>
+      <p class="muted" style="margin-top:0">Moving from Excel or Google Sheets? Save your transactions as CSV with columns Date, Fund, Type, Amount and (optionally) Units. Fund can be the scheme name, AMFI code or ISIN.</p>
+      <div class="actions"><button class="btn primary" data-act="import-sheet">Import CSV</button><button class="btn" data-act="sheet-template">Download template</button></div></div>
     <div class="panel" style="max-width:720px"><div class="panel-head"><h2>Manual backup</h2></div>
       <p class="muted" style="margin-top:0">Your data lives only on this laptop. Export a backup now and then to Google Drive or a pen drive.</p>
       <div class="actions"><button class="btn primary" data-act="export">Export backup</button><button class="btn" data-act="import">Import backup</button><button class="btn" data-act="open-folder">Open data folder</button></div></div>
@@ -867,6 +903,7 @@ const VIEWS = {
 const checkHTML = (c) => `<div class="check ${c.level}"><div><div class="t">${esc(c.title)}</div><div class="b">${esc(c.body)}</div></div></div>`;
 
 const AFTER = {
+  tax(main) { const sel = $('#fySel', main); if (sel) sel.onchange = () => { ui.fy = sel.value; render(); }; const tx = $('#taxExtra', main); if (tx) tx.onchange = () => { state.settings.taxExtra ||= {}; state.settings.taxExtra[ui.fy || Core.fyRange(Core.todayISO()).start] = Math.max(0, parseFloat(tx.value) || 0); save(); render(); }; },
   calendar(main) { $$('[data-cal]', main).forEach((b) => (b.onclick = () => { ui.calDays = +b.dataset.cal; render(); })); },
   networth(main) {
     const el = $('#nwChart', main); if (!el) return;
@@ -920,6 +957,8 @@ async function act(a, d) {
   switch (a) {
     case 'add-mf': return formMfTx(d.type || 'buy');
     case 'import-cas': return importCas();
+    case 'import-sheet': return importSheet();
+    case 'sheet-template': return sheetTemplate();
     case 'add-goal': return formGoal();
     case 'add-emergency': return formGoal(null, true);
     case 'edit-goal': return formGoal((state.goals || []).find((g) => g.id === d.id));
@@ -1382,7 +1421,7 @@ function formAsset(ex) {
           <div class="two"><label>Interest added<select name="compounding">${[[4, 'Quarterly'], [12, 'Monthly'], [2, 'Half-yearly'], [1, 'Yearly']].map(([n, l]) => `<option value="${n}" ${n === (v('compounding', def.compounding)) ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
           <label class="check-row"><input type="checkbox" name="payout" ${v('payout', def.payout) ? 'checked' : ''}/> Interest is paid out to my bank (not reinvested)</label></div>${rateNote}`,
         recurring: `<div class="two"><label>Balance now, from passbook / statement (₹)<input type="number" name="openAmt" value="${v('opening')?.amount ?? ''}" min="0"/></label><label>As on<input type="date" name="openDate" value="${v('opening')?.date ?? Core.todayISO()}"/></label></div>
-          <div class="two"><label>Regular contribution (₹)<input type="number" name="planAmt" value="${v('plan')?.amount ?? ''}" min="0" placeholder="${t === 'EPF' ? 'Your + employer share' : ''}"/></label><label>How often<select name="planEvery"><option value="month" ${v('plan')?.every !== 'year' ? 'selected' : ''}>Every month</option><option value="year" ${v('plan')?.every === 'year' ? 'selected' : ''}>Every year</option></select></label></div>
+          <div class="two"><label>Regular contribution (₹)<input type="number" name="planAmt" value="${v('plan')?.amount ?? ''}" min="0" placeholder="${t === 'EPF' ? 'Your share + employer share' : ''}"/></label><label>How often<select name="planEvery"><option value="month" ${v('plan')?.every !== 'year' ? 'selected' : ''}>Every month</option><option value="year" ${v('plan')?.every === 'year' ? 'selected' : ''}>Every year</option></select></label></div>
           <div class="two"><label>Interest rate (% a year)<input type="number" name="rate" step="0.01" value="${rate}"/></label><label>Maturity / lock-in ends (optional)<input type="date" name="maturity" value="${v('maturity')}"/></label></div>${rateNote}
           <div class="hint">Contributions are added from the "as on" date onwards. ${t === 'PPF' ? 'PPF credits interest once a year on the lowest monthly balance, so the estimate can differ slightly; update the balance from your passbook each April.' : ''}</div>`,
         appreciate: `<div class="two"><label>Bought for, incl. registration (₹)<input type="number" name="cost" value="${v('cost')}" min="0"/></label><label>Bought on<input type="date" name="date" value="${v('date', Core.todayISO())}"/></label></div>
@@ -1488,13 +1527,14 @@ function formPolicy(ex) {
       <div class="two"><label>Insurer<input name="insurer" value="${esc(p.insurer || '')}"/></label><label>Policy number<input name="number" value="${esc(p.number || '')}"/></label></div>
       <div class="two"><label>Cover / sum insured (₹)<input type="number" name="cover" value="${p.cover ?? ''}" min="0"/></label><label>Premium (₹)<input type="number" name="premium" value="${p.premium ?? ''}" min="0"/></label></div>
       <div class="two"><label>Paid<select name="frequency">${['yearly', 'half-yearly', 'quarterly', 'monthly'].map((f) => `<option ${f === p.frequency ? 'selected' : ''}>${f}</option>`).join('')}</select></label><label>Next premium due<input type="date" name="nextDue" value="${p.nextDue || ''}"/></label></div>
-      <div class="two"><label>Policy ends / renews on<input type="date" name="renewal" value="${p.renewal || ''}"/></label><label>Nominee<input name="nominee" value="${esc(p.nominee || '')}"/></label></div>
+      <div class="two"><label>Policy started on (optional)<input type="date" name="since" value="${p.since || ''}"/></label><label>Policy ends / renews on<input type="date" name="renewal" value="${p.renewal || ''}"/></label></div>
+      <label>Nominee<input name="nominee" value="${esc(p.nominee || '')}"/></label>
       <label>Notes (where the policy document is, agent contact)<input name="notes" value="${esc(p.notes || '')}"/></label>
       <div class="foot"><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Save</button></div></div>`, (root) => {
     $('[data-close]', root).onclick = closeModal;
     $('[data-save]', root).onclick = () => {
       const g = (n) => $(`[name=${n}]`, root).value.trim(), n = (k) => { const x = parseFloat(g(k)); return isNaN(x) ? null : x; };
-      const rec = { type: g('type'), name: g('name') || g('type'), insurer: g('insurer'), number: g('number'), cover: n('cover'), premium: n('premium'), frequency: g('frequency'), nextDue: g('nextDue') || null, renewal: g('renewal') || null, nominee: g('nominee'), notes: g('notes') };
+      const rec = { type: g('type'), name: g('name') || g('type'), insurer: g('insurer'), number: g('number'), cover: n('cover'), premium: n('premium'), frequency: g('frequency'), nextDue: g('nextDue') || null, since: g('since') || null, renewal: g('renewal') || null, nominee: g('nominee'), notes: g('notes') };
       state.policies ||= [];
       if (ex) Object.assign(ex, rec); else state.policies.push({ id: Core.uid(), ...rec });
       save(); closeModal(); view = 'insurance'; render();
@@ -1864,6 +1904,78 @@ function checkReminders() {
   if (dd && dd.fromPeak < -0.1) notify('Markets are down from their high', `The Nifty 50 is ${Math.round(-dd.fromPeak * 100)}% below its 1-year high. Your SIPs are buying more units for the same money. Stopping them now is the most common costly mistake.`, `fall:${today.slice(0, 7)}`);
 }
 
+// ---------- spreadsheet import ----------
+async function sheetTemplate() {
+  const rows = [['Date', 'Fund', 'Type', 'Amount', 'Units'], ['05-09-2024', 'Canara Robeco Large Cap Fund - Direct Plan - Growth', 'SIP', '3000', ''], ['10-10-2025', '118269', 'Redemption', '5000', '62.5'], ['01-11-2025', 'INF277K010X3', 'Purchase', '10000', '']];
+  const p = await window.api.saveText('money-hub-import-template.csv', csv(rows));
+  if (p) toast('Template saved. Fund can be the full name, AMFI scheme code or ISIN; units are optional.');
+}
+async function importSheet() {
+  let f;
+  try { f = await window.api.openText('Choose a CSV exported from Excel / Google Sheets', ['csv', 'txt']); } catch (e) { return toast(e.message, true); }
+  if (!f) return;
+  const { items, problems } = Core.readSheet(Core.parseCSV(f.text));
+  if (!items.length) return toast(problems[0] || 'No rows found', true);
+  const groups = {};
+  items.forEach((it) => (groups[it.fund] ||= { key: it.fund, items: [] }).items.push(it));
+  const list = Object.values(groups);
+  let all = []; try { all = await loadSchemes(); } catch { /* offline */ }
+  const isins = list.map((g) => g.key.toUpperCase()).filter((k) => /^INF[A-Z0-9]{9}$/.test(k));
+  const byIsin = isins.length ? await window.api.isinLookup(isins) : {};
+  const norm = (x) => x.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  for (const g of list) {
+    const k = g.key.trim();
+    let m = /^\d{5,6}$/.test(k) ? all.find(([c]) => c === k) : byIsin[k.toUpperCase()] || all.find(([, n]) => norm(n) === norm(k));
+    if (!m && k.length > 8) { const w = norm(k).split(' ').filter((x) => x.length > 2); m = all.filter(([, n]) => w.every((x) => norm(n).includes(x))).sort((a, b) => a[1].length - b[1].length)[0]; }
+    if (m) { g.code = String(m[0]); g.name = m[1]; }
+  }
+  sheetPreview(f.name, list, problems);
+}
+function sheetPreview(file, list, problems) {
+  const held = new Set(state.mfTx.map((t) => t.schemeCode));
+  const draw = () => openModal(`Import from spreadsheet<div class="small muted" style="font-weight:400;margin-top:2px">${esc(file)} · ${list.reduce((a, g) => a + g.items.length, 0)} rows</div>`, `
+    ${problems.length ? `<div class="check watch"><div><div class="b">${esc(problems.slice(0, 3).join(' · '))}${problems.length > 3 ? ` and ${problems.length - 3} more` : ''}</div></div></div>` : ''}
+    <table class="ptable"><thead><tr><th></th><th>In your sheet → matched fund</th><th>Rows</th><th>Amount</th><th>Status</th></tr></thead><tbody>
+    ${list.map((g, i) => `<tr><td></td><td><div class="small muted">${esc(g.key)}</div><div class="name">${g.code ? esc(short(g.name)) : `<button class="link" data-pick="${i}">Choose the fund</button>`}</div><div class="match-slot" id="sm${i}"></div></td>
+      <td>${g.items.length}</td><td>${inr(g.items.reduce((a, x) => a + (x.type === 'sell' ? -x.amount : x.amount), 0))}</td>
+      <td>${!g.code ? '<span class="tag warn">Not matched</span>' : held.has(g.code) ? '<span class="tag">Adds to existing</span>' : '<span class="tag pos">New</span>'}</td></tr>`).join('')}
+    </tbody></table>
+    <label class="check-row" style="padding:12px 0 0"><input type="checkbox" id="shReplace"/> Replace what Money Hub already has for these funds (otherwise rows are added)</label>
+    <p class="small muted" style="margin:8px 0 0">Rows without units get them from that day's NAV. Unmatched funds are skipped.</p>
+    <div class="foot" style="margin-top:12px"><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Import</button></div>`, (root) => {
+    $('[data-close]', root).onclick = closeModal;
+    $$('[data-pick]', root).forEach((b) => (b.onclick = () => {
+      const i = +b.dataset.pick, slot = $('#sm' + i, root);
+      slot.innerHTML = `<div class="form" style="margin-top:6px">${pickerHTML}</div>`;
+      mountPicker(slot, (sch) => { if (!sch) return; list[i].code = String(sch.schemeCode); list[i].name = sch.schemeName; draw(); });
+      $('.scheme-q', slot).value = list[i].key; $('.scheme-q', slot).dispatchEvent(new Event('input'));
+    }));
+    $('[data-save]', root).onclick = async (e) => {
+      const use = list.filter((g) => g.code);
+      if (!use.length) return toast('Match at least one fund', true);
+      busy(e.target, true, 'Importing…');
+      if (!(await safetyCopy())) { busy(e.target, false, 'Import'); return; }
+      await pool([...new Set(use.map((g) => g.code))], 5, (c) => ensureHist(c).catch(() => null));
+      const replace = $('#shReplace', root).checked;
+      let added = 0, skipped = 0, dupes = 0;
+      for (const g of use) {
+        if (replace) state.mfTx = state.mfTx.filter((t) => t.schemeCode !== g.code);
+        const h = hist[g.code], info = state.cache.nav[g.code] || {};
+        for (const it of g.items) {
+          let units = it.units, navDate = it.date;
+          if (!(units > 0)) { const n = h && Core.navOnOrAfter(h, it.date); if (!n || Core.daysBetween(it.date, n.date) > 7) { skipped++; continue; } units = Core.round(it.amount / n.nav, 3); navDate = n.date; }
+          if (!replace && state.mfTx.some((t) => t.schemeCode === g.code && t.date === it.date && t.type === it.type && Math.abs(t.amount - it.amount) < 1)) { dupes++; continue; }
+          state.mfTx.push({ id: Core.uid(), schemeCode: g.code, schemeName: info.name || g.name, category: info.category || '', type: it.type, date: it.date, navDate, amount: Core.round(it.amount, 2), units: Core.round(units, 3), nav: Core.round(it.amount / units, 4), source: 'sheet' });
+          added++;
+        }
+      }
+      save(); closeModal(); view = 'funds'; render();
+      toast(`Added ${added} entr${added === 1 ? 'y' : 'ies'}` + (skipped ? ` · ${skipped} skipped (no NAV near that date; add units in the sheet)` : '') + (dupes ? ` · ${dupes} already in Money Hub` : ''));
+    };
+  }, true);
+  draw();
+}
+
 // ---------- privacy ----------
 function setPrivacy(on) {
   state.settings.privacy = on; save();
@@ -1878,6 +1990,7 @@ function paintPrivacy() {
 
 // ---------- what's new (shown once after an update) ----------
 const CHANGELOG = [
+  ['3.4', 'Tax page and spreadsheet import', ['Tax: gains booked this tax year, tax-free limit left, and tax-saving investments under Section 123 (was 80C) and 126 (was 80D).', 'Import transactions from an Excel / Google Sheets CSV, with a template.']],
   ['3.3', 'Find things faster', ['Press Ctrl+K to jump to any page, fund, asset or action.', 'A getting-started checklist on the Portfolio page.', 'This "What\'s new" note after each update.']],
   ['3.2', 'Rules for hard times', ['Plan & journal → My rules: write what you\'ll do if markets fall; Money Hub shows your own words when it happens.', 'Net worth shows your mix across everything (equity, debt, gold, property, cash).', 'US stocks, priced in rupees.']],
   ['3.1', 'Calendar and insurance', ['Calendar: every SIP, EMI, maturity, premium and tax deadline in one list, with export to Google Calendar.', 'Insurance: term, health and other policies with premium reminders.', 'How quickly you could reach your money in an emergency.']],
@@ -1907,6 +2020,7 @@ function quickSearch() {
   const items = [
     ...NAV.map(([k, l]) => ({ label: l, hint: 'Page', run: () => { view = k; render(); } })),
     { label: 'Import CAS statement', hint: 'Action', run: () => importCas() },
+    { label: 'Import spreadsheet (CSV)', hint: 'Action', run: () => importSheet() },
     { label: 'Add an asset', hint: 'Action', run: () => formAsset() },
     { label: 'Add a loan', hint: 'Action', run: () => formLoan() },
     { label: 'New SIP', hint: 'Action', run: () => formSip() },

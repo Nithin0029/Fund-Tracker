@@ -721,6 +721,106 @@
     return Object.entries(b).map(([name, value]) => ({ name, value }));
   }
 
+  // ---------- spreadsheet import ----------
+  function parseCSV(text) {
+    const rows = []; let row = [], cell = '', q = false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (q) { if (c === '"' && text[i + 1] === '"') { cell += '"'; i++; } else if (c === '"') q = false; else cell += c; }
+      else if (c === '"') q = true;
+      else if (c === ',' || c === ';' || c === '\t') { row.push(cell); cell = ''; }
+      else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+      else cell += c;
+    }
+    if (cell || row.length) { row.push(cell); rows.push(row); }
+    return rows.map((r) => r.map((x) => x.trim())).filter((r) => r.some((x) => x));
+  }
+  const MON = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+  // Returns ISO date or null. Rejects impossible dates instead of rolling them over (31-02 is not 2 March).
+  function parseDateAny(s, monthFirst = false) {
+    s = String(s || '').trim().replace(/[ T]\d{1,2}:\d{2}(:\d{2})?(\.\d+)?\s*(AM|PM)?$/i, '');
+    let m, y, mo, d;
+    const yr = (v) => (v.length === 2 ? 2000 + +v : +v);
+    if ((m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/))) [y, mo, d] = [+m[1], +m[2], +m[3]];
+    else if ((m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})$/))) [d, mo, y] = monthFirst ? [+m[2], +m[1], yr(m[3])] : [+m[1], +m[2], yr(m[3])];
+    else if ((m = s.match(/^(\d{1,2})[-/ ]([A-Za-z]{3})[A-Za-z]*[-/ ,]+(\d{2}|\d{4})$/)) && MON[m[2].toLowerCase()]) [d, mo, y] = [+m[1], MON[m[2].toLowerCase()], yr(m[3])];
+    else return null;
+    const dt = new Date(y, mo - 1, d);
+    return dt.getFullYear() === y && dt.getMonth() === mo - 1 && dt.getDate() === d ? toISO(dt) : null;
+  }
+  const money = (x) => { const t = String(x || '').trim(), neg = /^\(.*\)$/.test(t); const v = parseFloat(t.replace(/[₹,\s()]|Rs\.?|INR/gi, '')); return isNaN(v) ? null : neg ? -v : v; };
+  // Map a sheet's header row to the fields we need; returns rows of { date, fund, type, amount, units } plus problems.
+  function readSheet(rows) {
+    if (!rows.length) return { items: [], problems: ['The file is empty'] };
+    const h = rows[0].map((x) => x.toLowerCase().trim());
+    // try each name in order; exact header first, then contains; skip columns that only look similar
+    const find = (names, avoid = /$^/) => { for (const n of names) { const i = h.findIndex((x) => x === n); if (i >= 0) return i; } for (const n of names) { const i = h.findIndex((x) => x.includes(n) && !avoid.test(x)); if (i >= 0) return i; } return -1; };
+    const ix = {
+      date: find(['date', 'transaction date', 'trade date', 'txn date'], /nav|maturity|due/),
+      fund: find(['scheme code', 'amfi code', 'isin', 'scheme name', 'scheme', 'fund name', 'fund'], /house|amc|type|category|manager/),
+      type: find(['type', 'transaction type', 'txn type', 'transaction', 'action'], /scheme|plan|fund|asset/),
+      amount: find(['amount', 'invested amount', 'purchase amount', 'investment'], /current|market|nav|units/),
+      units: find(['units', 'unit', 'quantity', 'qty'], /price|nav/),
+    };
+    const problems = [];
+    if (ix.date < 0 || ix.fund < 0 || ix.amount < 0) return { items: [], problems: ['Need at least these columns: Date, Fund (name, scheme code or ISIN) and Amount'] };
+    const items = [];
+    // if any day-first reading is impossible but month-first works (e.g. 9/25/2024), the whole file is US-style
+    const monthFirst = rows.slice(1).some((r) => { const v = String(r[ix.date] || ''); const m = v.match(/^(\d{1,2})[-/.](\d{1,2})[-/.]/); return m && +m[2] > 12 && +m[1] <= 12; });
+    rows.slice(1).forEach((r, n) => {
+      const date = parseDateAny(r[ix.date], monthFirst), amount = money(r[ix.amount]), units = ix.units >= 0 ? money(r[ix.units]) : null;
+      const t = (ix.type >= 0 ? r[ix.type] : '').toLowerCase();
+      if (/dividend|idcw|stamp|stt|tds|reversal|rejected|bonus|charges/.test(t)) { problems.push(`Row ${n + 2} skipped (${t})`); return; }
+      const type = /sell|redeem|redemption|withdraw|switch.?out|stp.?out|swp/.test(t) ? 'sell' : 'buy';
+      if (!date || !(Math.abs(amount) > 0) || !r[ix.fund]) { problems.push(`Row ${n + 2} skipped (missing date, fund or amount)`); return; }
+      items.push({ date, fund: r[ix.fund], type: amount < 0 ? 'sell' : type, amount: Math.abs(amount), units: units != null ? Math.abs(units) : null });
+    });
+    return { items, problems, monthFirst };
+  }
+
+  // ---------- tax year summary ----------
+  // Indian tax year (1 Apr – 31 Mar). Old-regime deductions: Section 123 (was 80C, ₹1.5 lakh) and Section 124 (was 80D, health insurance).
+  function taxYear(state, fyStart, today = todayISO()) {
+    const fy = fyRange(fyStart), inFy = (d) => d && d >= fy.start && d <= fy.end;
+    const gains = realisedAll(state).filter((r) => inFy(r.date));
+    const eq = gains.filter((r) => r.equity);
+    const ltcg = eq.filter((r) => r.term === 'Long-term').reduce((a, r) => a + r.gain, 0);
+    const stcg = eq.filter((r) => r.term === 'Short-term').reduce((a, r) => a + r.gain, 0);
+    const other = gains.filter((r) => !r.equity).reduce((a, r) => a + r.gain, 0);
+    // Section 123 items
+    const items = [];
+    const elss = state.mfTx.filter((t) => t.type !== 'sell' && inFy(t.date) && /ELSS|Tax Saver/i.test(`${t.category} ${t.schemeName} ${state.cache.nav[t.schemeCode]?.category || ''}`)).reduce((a, t) => a + t.amount, 0);
+    if (elss) items.push({ name: 'ELSS tax-saver funds', amount: elss });
+    for (const a of state.assets || []) {
+      if (!/PPF|Sukanya|NSC/i.test(a.type || '')) continue; // EPF: your own share is entered by hand on the Tax page
+      let amt = 0;
+      if (a.method === 'recurring') {
+        // the opening balance is money deposited in earlier years, so only the regular plan counts here
+        if (a.plan && a.plan.amount > 0 && a.plan.from) {
+          const step = a.plan.every === 'year' ? 12 : 1, s0 = parseISO(a.plan.from), day = a.plan.day || s0.getDate();
+          const stop = [a.plan.until, a.maturity].filter(Boolean).sort()[0];
+          for (let i = 0; i < 1200; i++) { const y = s0.getFullYear(), m = s0.getMonth() + i * step; const d = toISO(new Date(y, m, Math.min(day, daysInMonth(y, m)))); if (d > fy.end || d > today || (stop && d > stop)) break; if (inFy(d)) amt += a.plan.amount; }
+        }
+      } else if (a.method === 'deposit' && inFy(a.start)) amt += a.principal || 0;
+      if (amt) items.push({ name: a.name, amount: amt });
+    }
+    const lifePrem = (state.policies || []).filter((p) => /Term|Life/i.test(p.type)).reduce((a, p) => a + premiumsInFy(p, fy, today), 0);
+    if (lifePrem) items.push({ name: 'Life / term insurance premiums', amount: lifePrem });
+    const extra = state.settings.taxExtra?.[fy.start] || 0;
+    if (extra) items.push({ name: 'Other items you added (EPF own share, home-loan principal, tuition fees…)', amount: extra });
+    const s123 = items.reduce((a, x) => a + x.amount, 0);
+    const health = (state.policies || []).filter((p) => /Health/i.test(p.type) && !/Employer/i.test(p.type)).reduce((a, p) => a + premiumsInFy(p, fy, today), 0);
+    return { fy, gains, ltcg, stcg, other, s123Items: items, s123, s123Limit: 150000, health, healthLimit: 25000 };
+  }
+  function premiumsInFy(p, fy, today = todayISO()) {
+    if (!p.nextDue || !p.premium) return 0;
+    const from = p.since || (fy.start <= today && today <= fy.end ? fy.start : '9999'); // without a start date, only the current year is counted
+    const step = ({ monthly: 1, quarterly: 3, 'half-yearly': 6, yearly: 12 })[p.frequency] || 12, s0 = parseISO(p.nextDue);
+    let n = 0;
+    for (let i = -240; i < 240; i++) { const y = s0.getFullYear(), m = s0.getMonth() + i * step; const d = toISO(new Date(y, m, Math.min(s0.getDate(), daysInMonth(y, m)))); if (d >= fy.start && d <= fy.end && d <= today && d >= from && (!p.renewal || d <= p.renewal)) n++; }
+    return n * p.premium;
+  }
+
   // ---------- whole-wealth mix ----------
   const WEALTH = ['Equity', 'Debt & fixed income', 'Gold & silver', 'Real estate', 'Cash'];
   function wealthMix(state, sum, today = todayISO()) {
@@ -800,7 +900,7 @@
     toISO, parseISO, todayISO, addDays, addYears, daysBetween, uid, round,
     navOnOrAfter, navOnOrBefore, sipDueDates, nextSipDate, pendingSipTransactions,
     xirr, cagr, drawdown, fifo, bucketOf, mfHoldings, stockHoldings, otherHoldings, summary,
-    mfSeries, benchmarkCompare, fyRange, applyCas, fundHouse, flowIndex, WEALTH, wealthMix, ruleState, evaluateRules, upcomingEvents, liquidity, nextDue, assetValue, emi, loanStatus, netWorth, workingDaysBetween, unitsOn, dataHealth, CLASSES, classOf, mixNow, steer, monthsToTarget, realisedAll, monthReview, monthEnd, assetValues, annuity, goalStatus, linkedShare, emergencyCover, sipFutureValue, emptyState, migrate,
+    mfSeries, benchmarkCompare, fyRange, applyCas, fundHouse, parseCSV, parseDateAny, readSheet, taxYear, flowIndex, WEALTH, wealthMix, ruleState, evaluateRules, upcomingEvents, liquidity, nextDue, assetValue, emi, loanStatus, netWorth, workingDaysBetween, unitsOn, dataHealth, CLASSES, classOf, mixNow, steer, monthsToTarget, realisedAll, monthReview, monthEnd, assetValues, annuity, goalStatus, linkedShare, emergencyCover, sipFutureValue, emptyState, migrate,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = Core;
   else root.Core = Core;

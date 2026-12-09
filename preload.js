@@ -26,5 +26,7 @@ contextBridge.exposeInMainWorld('api', {
   backupRead: (file, dir) => ipcRenderer.invoke('backup:read', file, dir),
   backupOpenDir: (dir) => ipcRenderer.invoke('backup:openDir', dir),
   savePdf: (html, name) => ipcRenderer.invoke('file:savePdf', html, name),
+  openText: (title, exts) => ipcRenderer.invoke('file:openText', title, exts),
+  isinLookup: (isins) => ipcRenderer.invoke('mf:isinLookup', isins),
   openDataFolder: () => ipcRenderer.invoke('data:openFolder'),
 });
