@@ -408,3 +408,12 @@ ol.todo li { padding-left: 4px; }
 
 #af-fields { display: grid; gap: 14px; }
 #af-fields:empty { display: none; }
+
+.legend-chips { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12.5px; color: var(--muted); }
+.legend-chips i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+.cal-row { display: grid; grid-template-columns: 48px 10px 1fr auto; align-items: center; gap: 12px; padding: 9px 0; border-top: 1px solid var(--line); }
+.cal-row:first-of-type { border-top: 0; }
+.cal-date { display: grid; justify-items: center; line-height: 1.1; } .cal-date b { font-size: 18px; font-weight: 500; } .cal-date span { font-size: 11px; color: var(--muted); }
+.cal-dot { width: 8px; height: 8px; border-radius: 50%; }
+.cal-amt { font-weight: 500; }
+ul.facts { margin: 0; padding-left: 18px; display: grid; gap: 8px; color: var(--ink-2); }

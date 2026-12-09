@@ -1,7 +1,7 @@
 {
   "name": "money-hub",
   "productName": "Money Hub",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "Personal tracker for mutual funds, SIPs, stocks, gold and other investments",
   "main": "main.js",
   "author": "Nithelan Jayakumar",

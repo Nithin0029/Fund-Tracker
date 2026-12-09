@@ -640,8 +640,89 @@
     return { investments, physical, assets: investments + physical, debt, net: investments + physical - debt, items, loans };
   }
 
+  // ---------- calendar & liquidity ----------
+  function nextDue(from, monthsStep, today) {
+    if (!from) return null;
+    let d = from;
+    const s0 = parseISO(from);
+    for (let i = 0; i < 1200 && d < today; i++) { const y = s0.getFullYear(), m = s0.getMonth() + (i + 1) * monthsStep; d = toISO(new Date(y, m, Math.min(s0.getDate(), daysInMonth(y, m)))); }
+    return d;
+  }
+  const FREQ_MONTHS = { monthly: 1, quarterly: 3, 'half-yearly': 6, yearly: 12 };
+  // Everything with a date in the next `days` days. kind decides the icon/colour; key is stable for reminders.
+  function upcomingEvents(state, today = todayISO(), days = 90) {
+    const end = addDays(today, days), ev = [];
+    const add = (date, kind, title, amount, key) => { if (date && date >= today && date <= end) ev.push({ date, kind, title, amount, key }); };
+    for (const sp of state.sips) {
+      if (sp.endDate || !sp.day) continue;
+      const from = sp.startDate || today;
+      for (let i = 0; i < 400; i++) {
+        const t = parseISO(today), y = t.getFullYear(), m = t.getMonth() + i;
+        const d = toISO(new Date(y, m, Math.min(sp.day, daysInMonth(y, m))));
+        if (d > end) break;
+        if (d >= from) add(d, 'sip', `SIP: ${sp.schemeName.replace(/\s*-\s*(Direct|Regular).*$/i, '')}`, sp.amount, `sip:${sp.id}:${d}`);
+      }
+    }
+    for (const l of state.loans || []) {
+      if (!l.start) continue;
+      const st = loanStatus(l, today);
+      if (st.done || !st.next) continue;
+      const s0 = parseISO(l.start);
+      for (let k = st.paid; k < (l.months || 0); k++) {
+        const y = s0.getFullYear(), m = s0.getMonth() + k;
+        const d = toISO(new Date(y, m, Math.min(s0.getDate(), daysInMonth(y, m))));
+        if (d > end) break;
+        add(d, 'emi', `EMI: ${l.name}`, st.emi, `emi:${l.id}:${d}`);
+      }
+    }
+    for (const a of state.assets || []) {
+      if (a.maturity) add(a.maturity, 'maturity', `${a.name} matures`, assetValue(a, a.maturity, state.cache.metal || {}).atMaturity ?? null, `mat:${a.id}:${a.maturity}`);
+    }
+    for (const p of state.policies || []) {
+      const step = FREQ_MONTHS[p.frequency] || 12;
+      let d = nextDue(p.nextDue, step, today);
+      const s0 = p.nextDue ? parseISO(p.nextDue) : null;
+      for (let k = 0; d && d <= end && k < 400; k++) {
+        if (p.renewal && d >= p.renewal) break; // no premiums after the policy ends
+        add(d, 'premium', `Premium: ${p.name}`, p.premium, `prem:${p.id}:${d}`);
+        const back = Math.round(daysBetween(p.nextDue, d) / 30.44 / step) + 1;
+        const y = s0.getFullYear(), m = s0.getMonth() + back * step; d = toISO(new Date(y, m, Math.min(s0.getDate(), daysInMonth(y, m))));
+      }
+      if (p.renewal) add(p.renewal, 'premium', `${p.name} ends / renews`, null, `ren:${p.id}:${p.renewal}`);
+    }
+    for (const g of state.goals || []) add(g.by, 'goal', `Goal date: ${g.name}`, null, `goaldate:${g.id}`);
+    for (const e of state.journal || []) if (e.revisit) add(e.revisit, 'journal', 'Look back on a decision', null, `jr:${e.id}`);
+    // fixed calendar items
+    const y = +today.slice(0, 4);
+    for (const yy of [y, y + 1]) {
+      if ((state.assets || []).some((a) => a.type === 'PPF' || a.type === 'Sukanya Samriddhi (SSY)')) add(`${yy}-03-25`, 'tax', 'Deposit at least the yearly minimum in PPF/SSY before 31 March (₹500 PPF, ₹250 SSY) or the account goes inactive', null, `ppfmin:${yy}`);
+      if (state.mfTx.length) add(`${yy}-03-15`, 'tax', 'Last fortnight to book tax-free long-term gains this financial year', null, `harvest:${yy}`);
+      add(`${yy}-07-31`, 'tax', 'Income tax return due for ITR-1 / ITR-2 filers (31 August for non-audit business or professional income)', null, `itr:${yy}`);
+      for (const q of ['01-01', '04-01', '07-01', '10-01']) if ((state.assets || []).some((a) => /PPF|Sukanya|NSC|KVP|SCSS|Post Office/i.test(a.type || ''))) add(`${yy}-${q}`, 'info', 'New small-savings rates apply this quarter; new deposits use the new rate', null, `rates:${yy}-${q}`);
+    }
+    return ev.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  }
+
+  // How quickly money could be reached in an emergency.
+  function liquidity(state, sum, today = todayISO()) {
+    const b = { 'Within a day': 0, 'Within a week': 0, 'Locked or penalty to break': 0, 'Hard to sell quickly': 0 };
+    sum.mf.forEach((h) => { b[h.bucket === 'Debt' && /liquid|overnight|money market/i.test(h.category) ? 'Within a day' : 'Within a week'] += h.value; });
+    sum.st.forEach((h) => { b['Within a week'] += h.value; });
+    sum.ot.forEach((h) => { b[/Savings|Liquid/i.test(h.category) ? 'Within a day' : /Real estate/i.test(h.category) ? 'Hard to sell quickly' : /Fixed|PPF|Bonds/i.test(h.category) ? 'Locked or penalty to break' : 'Within a week'] += h.value; });
+    for (const a of state.assets || []) {
+      const v = assetValue(a, today, state.cache.metal || {}).value;
+      const t = a.type || '';
+      const k = /Bank|cash/i.test(t) ? 'Within a day'
+        : /House|Land|Car|Two-wheeler|Gadget|ESOP|lent/i.test(t) ? 'Hard to sell quickly'
+        : /PPF|EPF|SSY|Sukanya|NSC|KVP|SCSS|NPS|Fixed|Recurring|Post Office|Bond|Insurance/i.test(t) ? (a.maturity && a.maturity <= today ? 'Within a day' : 'Locked or penalty to break')
+        : 'Within a week';
+      b[k] += v;
+    }
+    return Object.entries(b).map(([name, value]) => ({ name, value }));
+  }
+
   function emptyState() {
-    return { version: 2, mfTx: [], sips: [], stocks: [], others: [], goals: [], snapshots: {}, journal: [], assets: [], loans: [], cache: { nav: {}, prices: {} }, settings: { theme: 'light', sipConfirmMigrated: true } };
+    return { version: 2, mfTx: [], sips: [], stocks: [], others: [], goals: [], snapshots: {}, journal: [], assets: [], loans: [], policies: [], cache: { nav: {}, prices: {} }, settings: { theme: 'light', sipConfirmMigrated: true } };
   }
   function migrate(s) {
     const e = emptyState();
@@ -653,7 +734,7 @@
     }
     return {
       ...e, ...s, version: 2,
-      mfTx: s.mfTx || [], sips: s.sips || [], stocks: s.stocks || [], others: s.others || [], goals: s.goals || [], snapshots: s.snapshots || {}, journal: s.journal || [], assets: s.assets || [], loans: s.loans || [],
+      mfTx: s.mfTx || [], sips: s.sips || [], stocks: s.stocks || [], others: s.others || [], goals: s.goals || [], snapshots: s.snapshots || {}, journal: s.journal || [], assets: s.assets || [], loans: s.loans || [], policies: s.policies || [],
       cache: { nav: s.cache?.nav || {}, prices: s.cache?.prices || {}, metal: s.cache?.metal || null },
       settings: { ...e.settings, ...(s.settings || {}) },
     };
@@ -663,7 +744,7 @@
     toISO, parseISO, todayISO, addDays, addYears, daysBetween, uid, round,
     navOnOrAfter, navOnOrBefore, sipDueDates, nextSipDate, pendingSipTransactions,
     xirr, cagr, drawdown, fifo, bucketOf, mfHoldings, stockHoldings, otherHoldings, summary,
-    mfSeries, benchmarkCompare, fyRange, applyCas, fundHouse, assetValue, emi, loanStatus, netWorth, workingDaysBetween, unitsOn, dataHealth, CLASSES, classOf, mixNow, steer, monthsToTarget, realisedAll, monthReview, monthEnd, assetValues, annuity, goalStatus, linkedShare, emergencyCover, sipFutureValue, emptyState, migrate,
+    mfSeries, benchmarkCompare, fyRange, applyCas, fundHouse, upcomingEvents, liquidity, nextDue, assetValue, emi, loanStatus, netWorth, workingDaysBetween, unitsOn, dataHealth, CLASSES, classOf, mixNow, steer, monthsToTarget, realisedAll, monthReview, monthEnd, assetValues, annuity, goalStatus, linkedShare, emergencyCover, sipFutureValue, emptyState, migrate,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = Core;
   else root.Core = Core;

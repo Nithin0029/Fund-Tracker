@@ -15,7 +15,7 @@ const BENCH_RULES = {
   'Small cap': { label: 'Nifty Smallcap 250', re: [/^Nippon India Nifty Smallcap 250 Index Fund.*Direct.*Growth/i, /Nifty Smallcap 250 Index Fund.*Direct.*Growth/i] },
   'Flexi / multi cap': { label: 'Nifty 500', re: [/^Motilal Oswal Nifty 500 Index Fund.*Direct.*Growth/i, /Nifty 500 Index Fund.*Direct.*Growth/i] },
 };
-const ui = { range: '1Y', navRange: '1Y', month: null };
+const ui = { range: '1Y', navRange: '1Y', month: null, calDays: 90 };
 // Asset types for the net-worth view. method decides how the value is worked out (see core.assetValue).
 const ASSET_TYPES = {
   'Fixed deposit': { group: 'Deposits & bonds', method: 'deposit', compounding: 4, rate: 7 },
@@ -88,6 +88,8 @@ const ICONS = {
   eyeoff: '<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/>',
   review: '<rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>',
   plan: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>',
+  calendar: '<rect x="3" y="4" width="18" height="17" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><circle cx="8" cy="14" r="1"/><circle cx="12" cy="14" r="1"/><circle cx="16" cy="14" r="1"/>',
+  insurance: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
   check: '<polyline points="20 6 9 17 4 12"/>',
   goals: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
   upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
@@ -95,7 +97,7 @@ const ICONS = {
 const icon = (n) => `<svg class="i" viewBox="0 0 24 24">${ICONS[n]}</svg>`;
 
 const NAV = [
-  ['dashboard', 'Portfolio'], ['networth', 'Net worth'], ['goals', 'Goals'], ['review', 'Monthly review'], ['plan', 'Plan & journal'], ['funds', 'Mutual funds'], ['sips', 'SIPs'], ['stocks', 'Stocks'],
+  ['dashboard', 'Portfolio'], ['networth', 'Net worth'], ['goals', 'Goals'], ['review', 'Monthly review'], ['plan', 'Plan & journal'], ['calendar', 'Calendar'], ['insurance', 'Insurance'], ['funds', 'Mutual funds'], ['sips', 'SIPs'], ['stocks', 'Stocks'],
   ['others', 'Gold & other'], ['analyzer', 'Analyzer'], ['settings', 'Settings'],
 ];
 
@@ -357,7 +359,7 @@ const segHTML = (opts, cur, attr) => `<div class="seg">${opts.map((o) => `<butto
 // ---------- render ----------
 let lastSum = null;
 function render() {
-  const counts = { networth: (state.assets || []).length + (state.loans || []).length, goals: (state.goals || []).length, funds: Core.mfHoldings(state, hist).length, sips: state.sips.filter((s) => !s.endDate).length, stocks: state.stocks.length, others: state.others.length };
+  const counts = { insurance: (state.policies || []).length, networth: (state.assets || []).length + (state.loans || []).length, goals: (state.goals || []).length, funds: Core.mfHoldings(state, hist).length, sips: state.sips.filter((s) => !s.endDate).length, stocks: state.stocks.length, others: state.others.length };
   $('#nav').innerHTML = NAV.map(([k, label]) => `<button data-view="${k}" class="${k === view ? 'active' : ''}">${icon(k)}${label}${counts[k] ? `<span class="count">${counts[k]}</span>` : ''}</button>`).join('');
   $$('#nav button').forEach((b) => (b.onclick = () => { view = b.dataset.view; render(); $('#main').scrollTop = 0; }));
   const hcs = Core.dataHealth(state).filter((x) => x.level === 'warn').length;
@@ -469,6 +471,10 @@ const VIEWS = {
         ${snaps.length > 1 ? `<div class="chart" id="nwChart"></div>` : '<div class="muted">The chart starts after your second month. Open the app at least once a month and it fills in by itself.</div>'}
         ${maturing.length ? `<div class="panel-head" style="margin-top:16px"><h2>Maturing in the next 12 months</h2></div>${maturing.map((i) => `<div class="hbar" style="grid-template-columns:1fr auto auto"><span>${esc(i.a.name)}</span><span class="small muted">${fmtDate(i.a.maturity)}</span><span>${inr(i.atMaturity)}</span></div>`).join('')}` : ''}</div>
     </div>
+    ${(() => { const lq = Core.liquidity(state, s); const tot = lq.reduce((a, x) => a + x.value, 0); if (!tot) return ''; const exp = state.settings.monthlyExpense; const quick = lq[0].value + lq[1].value;
+      return `<div class="panel" style="margin-top:16px"><div class="panel-head"><h2>How quickly could you get to it?</h2>${exp && !priv() ? `<span class="note">Within a week: about ${(quick / exp).toFixed(1)} months of expenses</span>` : ''}</div>
+      ${lq.map((x, i) => `<div class="hbar"><span>${x.name}</span><div class="track"><i style="width:${(x.value / tot) * 100}%;background:${SEG[i]}"></i></div><span class="p">${inr(x.value)}</span></div>`).join('')}
+      <p class="small muted" style="margin:10px 0 0">Equity funds and stocks can be sold within a few days but may be down when you need them; that's why the emergency fund belongs in the first row.</p></div>`; })()}
     ${ORDER.filter((g) => groups[g]).map((g) => `<div class="panel" style="margin-top:16px"><div class="panel-head"><h2>${esc(g)}</h2><span class="note">${inr(groups[g].reduce((a, i) => a + i.value, 0))}</span></div>
       <table><thead><tr><th>Name</th><th>How it's valued</th><th>Put in</th><th>Value now</th><th>Change</th><th></th></tr></thead><tbody>
       ${groups[g].sort((x, y) => y.value - x.value).map((it) => `<tr><td><div class="name">${esc(it.a.name)}</div><div class="meta">${esc(it.a.type)}${it.a.notes ? ' · ' + esc(it.a.notes) : ''}</div></td>
@@ -483,6 +489,47 @@ const VIEWS = {
       </tbody></table></div>` : ''}
     ${!nw.items.length && !nw.loans.length ? `<div class="panel" style="margin-top:16px"><div class="empty">Add your bank balance, FDs, PPF/EPF, gold, property, vehicles and any loans to see your full net worth in one place.<br><button class="btn primary" data-act="add-asset">${icon('plus')}Add an asset</button></div></div>` : ''}
     <p class="disclaimer">Property, vehicles and some deposits are estimates from the rates you set. Update property with a recent valuation now and then, and EPF/PPF with the balance from your passbook. Gold uses the international price × USD/INR plus India's import duty (${state.settings.metalDuty ?? 15}%, editable in Settings).</p>`;
+  },
+
+  calendar() {
+    const today = Core.todayISO(), ev = Core.upcomingEvents(state, today, ui.calDays);
+    const COL = { sip: 'var(--seg-2)', emi: 'var(--neg)', maturity: 'var(--pos)', premium: 'var(--warn)', goal: 'var(--accent)', journal: 'var(--seg-3)', tax: 'var(--seg-1)', info: 'var(--muted)' };
+    const LAB = { sip: 'SIP', emi: 'EMI', maturity: 'Maturity', premium: 'Insurance', goal: 'Goal', journal: 'Journal', tax: 'Tax / deadline', info: 'Note' };
+    const byMonth = {}; ev.forEach((e) => (byMonth[e.date.slice(0, 7)] ||= []).push(e));
+    const outThisMonth = ev.filter((e) => e.date.slice(0, 7) === today.slice(0, 7) && ['sip', 'emi', 'premium'].includes(e.kind)).reduce((a, e) => a + (e.amount || 0), 0);
+    const mLabel = (m) => new Date(+m.slice(0, 4), +m.slice(5) - 1, 1).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+    return `
+    <div class="head"><div><h1>Calendar</h1><div class="sub">SIPs, EMIs, maturities, premiums and deadlines in one list${outThisMonth ? ` · ${inr(outThisMonth)} still going out this month` : ''}</div></div>
+      <div class="actions">${segHTML(['30', '90', '365'], String(ui.calDays), 'data-cal')}<button class="btn" data-act="export-ics">Add to my calendar (.ics)</button></div></div>
+    <div class="legend-chips">${Object.entries(LAB).filter(([k]) => ev.some((e) => e.kind === k)).map(([k, l]) => `<span><i style="background:${COL[k]}"></i>${l}</span>`).join('')}</div>
+    ${Object.keys(byMonth).length ? Object.entries(byMonth).map(([m, list]) => `<div class="panel" style="margin-top:14px"><div class="panel-head"><h2>${mLabel(m)}</h2><span class="note">${inr(list.filter((e) => ['sip', 'emi', 'premium'].includes(e.kind)).reduce((a, e) => a + (e.amount || 0), 0))} out${list.some((e) => e.kind === 'maturity') ? ' · ' + inr(list.filter((e) => e.kind === 'maturity').reduce((a, e) => a + (e.amount || 0), 0)) + ' maturing' : ''}</span></div>
+      ${list.map((e) => { const d = Core.parseISO(e.date), soon = Core.daysBetween(today, e.date); return `<div class="cal-row"><div class="cal-date"><b>${d.getDate()}</b><span>${d.toLocaleDateString('en-IN', { weekday: 'short' })}</span></div><i class="cal-dot" style="background:${COL[e.kind]}"></i>
+        <div class="cal-t"><div>${esc(e.title)}</div><div class="small muted">${LAB[e.kind]}${soon === 0 ? ' · today' : soon === 1 ? ' · tomorrow' : soon <= 7 ? ` · in ${soon} days` : ''}</div></div><div class="cal-amt">${e.amount ? inr(e.amount) : ''}</div></div>`; }).join('')}</div>`).join('')
+      : '<div class="panel" style="margin-top:14px"><div class="empty">Nothing coming up. Add SIPs, loans, deposits with maturity dates or insurance policies and their dates show up here.</div></div>'}`;
+  },
+
+  insurance() {
+    const ps = state.policies || [], today = Core.todayISO();
+    const life = ps.filter((p) => /Term|Life/i.test(p.type)).reduce((a, p) => a + (p.cover || 0), 0);
+    const health = ps.filter((p) => /Health/i.test(p.type)).reduce((a, p) => a + (p.cover || 0), 0);
+    const yearly = ps.reduce((a, p) => a + (p.premium || 0) * (12 / (({ monthly: 1, quarterly: 3, 'half-yearly': 6, yearly: 12 })[p.frequency] || 12)), 0);
+    return `
+    <div class="head"><div><h1>Insurance</h1><div class="sub">Your cover, premiums and renewal dates. Cover protects your plans; it isn't counted in net worth.</div></div>
+      <div class="actions"><button class="btn primary" data-act="add-policy">${icon('plus')}Add policy</button></div></div>
+    <div class="stats5" style="grid-template-columns:repeat(3,1fr)">
+      <div class="tile stat"><div class="k">Life cover</div><div class="v">${inr(life)}</div><div class="s muted">term and life policies</div></div>
+      <div class="tile stat"><div class="k">Health cover</div><div class="v">${inr(health)}</div><div class="s muted">${health ? 'per year, incl. employer cover you added' : 'none added'}</div></div>
+      <div class="tile stat"><div class="k">Premiums a year</div><div class="v">${inr(yearly)}</div><div class="s muted">${ps.length} polic${ps.length === 1 ? 'y' : 'ies'}</div></div>
+    </div>
+    <div class="panel" style="margin-top:16px">${ps.length ? `<table><thead><tr><th>Policy</th><th>Cover</th><th>Premium</th><th>Next due</th><th>Ends / renews</th><th>Nominee</th><th></th></tr></thead><tbody>
+      ${ps.map((p) => { const nd = Core.nextDue(p.nextDue, ({ monthly: 1, quarterly: 3, 'half-yearly': 6, yearly: 12 })[p.frequency] || 12, today); return `<tr><td><div class="name">${esc(p.name)}</div><div class="meta">${esc(p.type)}${p.insurer ? ' · ' + esc(p.insurer) : ''}${p.number ? ' · ' + esc(priv() ? '••••' : p.number) : ''}</div></td>
+        <td>${inr(p.cover)}</td><td>${inr(p.premium)} <span class="small muted">${esc(p.frequency)}</span></td><td>${nd ? fmtDate(nd) : '—'}${nd && Core.daysBetween(today, nd) <= 30 ? '<div class="small neg">due soon</div>' : ''}</td><td>${p.renewal ? fmtDate(p.renewal) : '—'}</td><td class="small">${esc(p.nominee || '—')}</td>
+        <td><div class="row-actions"><button class="icon-btn" data-act="edit-policy" data-id="${p.id}">${icon('edit')}</button><button class="icon-btn" data-act="del-policy" data-id="${p.id}">${icon('trash')}</button></div></td></tr>`; }).join('')}
+      </tbody></table>` : `<div class="empty">Add your term, health, vehicle or other policies to get premium reminders and keep cover details in one place for your family.<br><button class="btn primary" data-act="add-policy">${icon('plus')}Add policy</button></div>`}</div>
+    <div class="panel" style="margin-top:16px"><div class="panel-head"><h2>Worth knowing</h2></div>
+      <ul class="facts"><li>Term insurance pays only if the insured person dies during the term; it's the cheapest way to protect people who depend on your income. Many people only need it once someone depends on them.</li>
+      <li>Employer health cover usually ends when you leave the job; a personal policy keeps you covered between jobs and builds waiting-period credit.</li>
+      <li>Endowment, money-back and ULIP plans mix insurance with saving. Add their surrender value on the Net worth page if you want it counted.</li></ul></div>`;
   },
 
   plan() {
@@ -788,6 +835,7 @@ const VIEWS = {
 const checkHTML = (c) => `<div class="check ${c.level}"><div><div class="t">${esc(c.title)}</div><div class="b">${esc(c.body)}</div></div></div>`;
 
 const AFTER = {
+  calendar(main) { $$('[data-cal]', main).forEach((b) => (b.onclick = () => { ui.calDays = +b.dataset.cal; render(); })); },
   networth(main) {
     const el = $('#nwChart', main); if (!el) return;
     const rows = Object.entries(state.snapshots || {}).filter(([, v]) => v.net != null).sort(([a], [b]) => (a < b ? -1 : 1)).map(([m, v]) => ({ date: m + '-15', net: v.net, assets: v.assets ?? v.value }));
@@ -890,6 +938,10 @@ async function act(a, d) {
     case 'install-update': return installUpdate();
     case 'test-notify': return notify('Reminders are on', 'This is how Money Hub will remind you about SIPs, goals and tax deadlines.', 'test-' + Date.now());
     case 'family-sheet': return familySheet();
+    case 'export-ics': return exportIcs();
+    case 'add-policy': return formPolicy();
+    case 'edit-policy': return formPolicy(state.policies.find((x) => x.id === d.id));
+    case 'del-policy': { const p = state.policies.find((x) => x.id === d.id); if (!p || !(await confirmBox(`Remove ${p.name}?`, 'Remove', true))) return; state.policies = state.policies.filter((x) => x !== p); save(); return render(); }
     case 'add-asset': return formAsset();
     case 'edit-asset': return formAsset(state.assets.find((x) => x.id === d.id));
     case 'reval-asset': return formReval(state.assets.find((x) => x.id === d.id));
@@ -1390,6 +1442,48 @@ function formLoan(ex) {
   });
 }
 
+function formPolicy(ex) {
+  const p = ex || { type: 'Term insurance', frequency: 'yearly' };
+  const TYPES = ['Term insurance', 'Health insurance', 'Employer health cover', 'Life / endowment / ULIP', 'Vehicle insurance', 'Personal accident', 'Other'];
+  openModal(ex ? `Edit ${esc(p.name)}` : 'Add a policy', `
+    <div class="form">
+      <div class="two"><label>Type<select name="type">${TYPES.map((t) => `<option ${t === p.type ? 'selected' : ''}>${t}</option>`).join('')}</select></label><label>Name<input name="name" value="${esc(p.name || '')}" placeholder="e.g. HDFC Click 2 Protect"/></label></div>
+      <div class="two"><label>Insurer<input name="insurer" value="${esc(p.insurer || '')}"/></label><label>Policy number<input name="number" value="${esc(p.number || '')}"/></label></div>
+      <div class="two"><label>Cover / sum insured (₹)<input type="number" name="cover" value="${p.cover ?? ''}" min="0"/></label><label>Premium (₹)<input type="number" name="premium" value="${p.premium ?? ''}" min="0"/></label></div>
+      <div class="two"><label>Paid<select name="frequency">${['yearly', 'half-yearly', 'quarterly', 'monthly'].map((f) => `<option ${f === p.frequency ? 'selected' : ''}>${f}</option>`).join('')}</select></label><label>Next premium due<input type="date" name="nextDue" value="${p.nextDue || ''}"/></label></div>
+      <div class="two"><label>Policy ends / renews on<input type="date" name="renewal" value="${p.renewal || ''}"/></label><label>Nominee<input name="nominee" value="${esc(p.nominee || '')}"/></label></div>
+      <label>Notes (where the policy document is, agent contact)<input name="notes" value="${esc(p.notes || '')}"/></label>
+      <div class="foot"><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Save</button></div></div>`, (root) => {
+    $('[data-close]', root).onclick = closeModal;
+    $('[data-save]', root).onclick = () => {
+      const g = (n) => $(`[name=${n}]`, root).value.trim(), n = (k) => { const x = parseFloat(g(k)); return isNaN(x) ? null : x; };
+      const rec = { type: g('type'), name: g('name') || g('type'), insurer: g('insurer'), number: g('number'), cover: n('cover'), premium: n('premium'), frequency: g('frequency'), nextDue: g('nextDue') || null, renewal: g('renewal') || null, nominee: g('nominee'), notes: g('notes') };
+      state.policies ||= [];
+      if (ex) Object.assign(ex, rec); else state.policies.push({ id: Core.uid(), ...rec });
+      save(); closeModal(); view = 'insurance'; render();
+    };
+  });
+}
+
+// .ics file with the next year of dates, for Google Calendar / Outlook import
+async function exportIcs() {
+  const ev = Core.upcomingEvents(state, Core.todayISO(), 365);
+  const dt = (d) => d.replace(/-/g, '');
+  const escI = (t) => String(t).replace(/[\\;,]/g, (c) => '\\' + c).replace(/\n/g, ' ');
+  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Money Hub//EN', 'CALSCALE:GREGORIAN'];
+  ev.forEach((e) => {
+    const next = Core.addDays(e.date, 1);
+    lines.push('BEGIN:VEVENT', `UID:${e.key.replace(/[^\w:.-]/g, '')}@moneyhub`, `DTSTAMP:${dt(Core.todayISO())}T000000Z`, `DTSTART;VALUE=DATE:${dt(e.date)}`, `DTEND;VALUE=DATE:${dt(next)}`,
+      `SUMMARY:${escI(e.title + (e.amount && !priv() ? ' (₹' + inrF.format(Math.round(e.amount)) + ')' : ''))}`, 'BEGIN:VALARM', 'TRIGGER:-P1D', 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', 'END:VALARM', 'END:VEVENT');
+  });
+  lines.push('END:VCALENDAR', '');
+  // RFC 5545: fold lines longer than 75 octets (continuation lines start with a space), without splitting a UTF-8 character
+  const enc = new TextEncoder();
+  const fold = (line) => { const out = []; let cur = '', bytes = 0, limit = 75; for (const ch of line) { const b = enc.encode(ch).length; if (bytes + b > limit) { out.push(cur); cur = ' '; bytes = 1; limit = 75; } cur += ch; bytes += b; } out.push(cur); return out.join('\r\n'); };
+  const p = await window.api.saveText(`money-hub-calendar-${Core.todayISO()}.ics`, lines.map(fold).join('\r\n'), 'ics', false);
+  if (p) toast(`${ev.length} dates saved. Open the file to add them to your calendar.`);
+}
+
 function formStock(ex = {}) {
   const editing = !!ex.id;
   const [base, suffix] = (ex.symbol || '').split('.');
@@ -1575,6 +1669,7 @@ async function familySheet() {
     <h2>Stocks</h2>${rows(['Company', 'Symbol', 'Quantity', 'Value'], s.st.map((x) => [h(x.name), h(x.symbol), x.qty, r(x.value)]))}
     <h2>Deposits, savings, property and other assets</h2>${rows(['What', 'Type', 'Owner', 'Value (approx.)', 'Matures', 'Nominee / where the papers are'], [...nw.items.map((i) => [h(i.a.name), h(i.a.type), h(i.a.owner || 'Me'), r(i.value), i.a.maturity ? fmtDate(i.a.maturity) : '', h(i.a.notes)]), ...s.ot.map((o) => [h(o.name), h(o.category), 'Me', r(o.value), '', h(o.notes)])])}
     <h2>Loans</h2>${rows(['Loan', 'Type', 'Outstanding', 'EMI', 'Ends'], nw.loans.map((l) => [h(l.l.name), h(l.l.type), r(l.outstanding), r(l.emi), l.left ? l.left + ' months left' : 'Closed']))}
+    <h2>Insurance</h2><p class="sub">To claim on a life policy, the nominee contacts the insurer with the policy number and a death certificate.</p>${rows(['Policy', 'Type', 'Insurer', 'Policy no.', 'Cover', 'Nominee', 'Notes'], (state.policies || []).map((p) => [h(p.name), h(p.type), h(p.insurer), h(p.number), r(p.cover), h(p.nominee), h(p.notes)]))}
     <h2>SIPs running</h2>${rows(['Fund', 'Amount', 'Date each month'], state.sips.filter((x) => !x.endDate).map((x) => [h(x.schemeName), r(x.amount), ordinal(x.day)]))}
     <h2>Notes</h2><div class="box" style="min-height:80px">Bank accounts, insurance policies, password manager and anything else to know:</div>
     </body></html>`;
@@ -1648,6 +1743,13 @@ function checkReminders() {
     if (next && Core.daysBetween(today, next) === 1) notify('SIP goes out tomorrow', `₹${inrF.format(sp.amount)} for ${short(sp.schemeName)} on ${fmtDate(next, false)}. Keep the balance in your bank so it doesn't bounce.`, `sipdue:${sp.id}:${next}`);
   }
   for (const e of state.journal || []) if (e.revisit && e.revisit <= today) notify('Time to look back on a decision', `On ${fmtDate(e.date, false)} you wrote: "${e.text.slice(0, 120)}${e.text.length > 120 ? '…' : ''}" Was it the right call?`, `journal:${e.id}`);
+  for (const e of Core.upcomingEvents(state, today, 31)) {
+    const dd = Core.daysBetween(today, e.date);
+    if (e.kind === 'maturity' && (dd === 30 || dd === 7 || dd === 1)) notify(e.title + (dd === 1 ? ' tomorrow' : ` in ${dd} days`), 'Decide now where the money goes next, so it doesn\'t sit idle or auto-renew at a lower rate.', `${e.key}:${dd}`);
+    if (e.kind === 'emi' && dd === 2) notify(`${e.title} in 2 days`, `₹${inrF.format(Math.round(e.amount))} will be debited. Keep the balance ready.`, e.key);
+    if (e.kind === 'premium' && (dd === 7 || dd === 1)) notify(e.title + (dd === 1 ? ' due tomorrow' : ' due in a week'), e.amount ? `₹${inrF.format(Math.round(e.amount))}. A missed premium can let the policy lapse.` : 'Check the renewal.', `${e.key}:${dd}`);
+    if (e.kind === 'tax' && dd === 0) notify('Money deadline', e.title, e.key);
+  }
   const sum = Core.summary(state, hist);
   for (const g of state.goals || []) {
     const st = Core.goalStatus(g, state, sum, today);

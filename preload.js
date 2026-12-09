@@ -18,7 +18,7 @@ contextBridge.exposeInMainWorld('api', {
   onUpdate: (cb) => ipcRenderer.on('update:state', (_e, s) => cb(s)),
   casPick: () => ipcRenderer.invoke('cas:pick'),
   casParse: (file, password) => ipcRenderer.invoke('cas:parse', file, password),
-  saveText: (name, content, ext) => ipcRenderer.invoke('file:saveText', name, content, ext),
+  saveText: (name, content, ext, bom) => ipcRenderer.invoke('file:saveText', name, content, ext, bom),
   backupDefaultDir: () => ipcRenderer.invoke('backup:defaultDir'),
   backupChooseDir: () => ipcRenderer.invoke('backup:chooseDir'),
   backupRun: (data, dir, keep, day, safety) => ipcRenderer.invoke('backup:run', data, dir, keep, day, safety),

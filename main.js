@@ -213,10 +213,10 @@ ipcMain.handle('backup:import', async () => {
   if (canceled || !filePaths.length) return null;
   return JSON.parse(await fsp.readFile(filePaths[0], 'utf8'));
 });
-ipcMain.handle('file:saveText', async (_e, name, content, ext = 'csv') => {
+ipcMain.handle('file:saveText', async (_e, name, content, ext = 'csv', bom = true) => {
   const { canceled, filePath } = await dialog.showSaveDialog(win, { title: 'Save', defaultPath: name, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
   if (canceled || !filePath) return false;
-  await fsp.writeFile(filePath, '\ufeff' + content, 'utf8'); // BOM so Excel reads ₹ and Indian names correctly
+  await fsp.writeFile(filePath, (bom ? '\ufeff' : '') + content, 'utf8'); // BOM so Excel reads ₹ correctly; calendar files must not have one
   return filePath;
 });
 // ---------- automatic backups ----------

@@ -153,3 +153,34 @@ console.log('all tests passed');
   assert.equal(C.loanStatus({ principal: 100000, rate: 10, months: 12, start: '2026-01-31' }, '2026-02-28').paid, 2);
   console.log('v3 review fixes verified');
 }
+{
+  const c = C.emptyState();
+  c.sips.push({ id: 's', schemeName: 'X Fund - Direct Plan - Growth', amount: 1000, day: 5, startDate: '2026-01-05' });
+  c.loans.push({ id: 'l', name: 'Edu', principal: 100000, rate: 10, months: 24, start: '2026-01-10' });
+  c.assets.push({ id: 'f', type: 'Fixed deposit', method: 'deposit', name: 'FD', principal: 1000, rate: 7, start: '2026-01-01', maturity: '2027-01-15' }, { id: 'p', type: 'PPF', method: 'recurring', name: 'PPF', rate: 7.1, opening: { date: '2026-04-01', amount: 1000 } });
+  c.policies.push({ id: 'i', name: 'Term plan', premium: 9000, frequency: 'yearly', nextDue: '2025-12-20' });
+  const ev = C.upcomingEvents(c, '2026-12-10', 60);
+  const kinds = ev.map((e) => e.kind);
+  assert(kinds.includes('sip') && kinds.includes('emi') && kinds.includes('maturity') && kinds.includes('premium'), JSON.stringify(ev));
+  assert(ev.find((e) => e.kind === 'premium').date === '2026-12-20');
+  assert(ev.some((e) => e.key.startsWith('rates:2027-01-01')));
+  assert(ev.every((e, i) => i === 0 || ev[i - 1].date <= e.date));
+  const lq = C.liquidity(c, C.summary(c, {}, '2026-12-10'), '2026-12-10');
+  assert(lq.find((x) => x.name === 'Locked or penalty to break').value > 0);
+  console.log('calendar tests passed');
+}
+{
+  const c = C.emptyState();
+  c.loans.push({ id: 'x', name: 'No start', principal: 1000, rate: 10, months: 12 }); // must not crash
+  c.sips.push({ id: 's', schemeName: 'A', amount: 100, day: 5, startDate: '2026-01-05' });
+  c.loans.push({ id: 'l', name: 'L', principal: 100000, rate: 10, months: 24, start: '2026-01-31' });
+  c.policies.push({ id: 'm', name: 'Monthly', premium: 500, frequency: 'monthly', nextDue: '2026-01-31', renewal: '2027-06-30' }, { id: 'q', name: 'Q', premium: 1, frequency: 'quarterly', nextDue: '2026-02-15', renewal: '2027-02-15' });
+  const ev = C.upcomingEvents(c, '2026-12-10', 365);
+  assert.equal(ev.filter((e) => e.kind === 'sip').length, 12);
+  assert.equal(ev.filter((e) => e.kind === 'emi').length, 12); // 24 EMIs from Jan 2026: 13 left after Dec 10, 12 fall within a year
+  const mp = ev.filter((e) => e.key.startsWith('prem:m:')); assert.equal(mp.length, 6, JSON.stringify(mp.map((e) => e.date))); // policy ends 30 Jun 2027
+  assert(mp.some((e) => e.date === '2027-02-28'));
+  assert(!ev.some((e) => e.key.startsWith('prem:q:') && e.date >= '2027-02-15'));
+  assert(new Set(ev.map((e) => e.key)).size === ev.length, 'unique keys');
+  console.log('calendar fixes verified');
+}
