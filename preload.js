@@ -21,9 +21,10 @@ contextBridge.exposeInMainWorld('api', {
   saveText: (name, content, ext) => ipcRenderer.invoke('file:saveText', name, content, ext),
   backupDefaultDir: () => ipcRenderer.invoke('backup:defaultDir'),
   backupChooseDir: () => ipcRenderer.invoke('backup:chooseDir'),
-  backupRun: (data, dir, keep) => ipcRenderer.invoke('backup:run', data, dir, keep),
+  backupRun: (data, dir, keep, day, safety) => ipcRenderer.invoke('backup:run', data, dir, keep, day, safety),
   backupList: (dir) => ipcRenderer.invoke('backup:list', dir),
-  backupRead: (file) => ipcRenderer.invoke('backup:read', file),
+  backupRead: (file, dir) => ipcRenderer.invoke('backup:read', file, dir),
   backupOpenDir: (dir) => ipcRenderer.invoke('backup:openDir', dir),
+  savePdf: (html, name) => ipcRenderer.invoke('file:savePdf', html, name),
   openDataFolder: () => ipcRenderer.invoke('data:openFolder'),
 });

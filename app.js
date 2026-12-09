@@ -16,6 +16,41 @@ const BENCH_RULES = {
   'Flexi / multi cap': { label: 'Nifty 500', re: [/^Motilal Oswal Nifty 500 Index Fund.*Direct.*Growth/i, /Nifty 500 Index Fund.*Direct.*Growth/i] },
 };
 const ui = { range: '1Y', navRange: '1Y', month: null };
+// Asset types for the net-worth view. method decides how the value is worked out (see core.assetValue).
+const ASSET_TYPES = {
+  'Fixed deposit': { group: 'Deposits & bonds', method: 'deposit', compounding: 4, rate: 7 },
+  'Recurring deposit': { group: 'Deposits & bonds', method: 'recurring', compounding: 12, rate: 6.7 },
+  'Post Office time deposit': { group: 'Small savings', method: 'deposit', compounding: 4, rate: 7.5 },
+  'Post Office MIS': { group: 'Small savings', method: 'deposit', compounding: 12, rate: 7.4, payout: true },
+  'RBI Floating Rate Bond': { group: 'Deposits & bonds', method: 'deposit', compounding: 2, rate: 8.05, payout: true },
+  'Bond / NCD': { group: 'Deposits & bonds', method: 'deposit', compounding: 1, rate: 7.5, payout: true },
+  'Government bond (RBI Retail Direct)': { group: 'Deposits & bonds', method: 'deposit', compounding: 2, rate: 7, payout: true },
+  'NSC': { group: 'Small savings', method: 'deposit', compounding: 1, rate: 7.7 },
+  'KVP': { group: 'Small savings', method: 'deposit', compounding: 1, rate: 7.5 },
+  'SCSS': { group: 'Small savings', method: 'deposit', compounding: 4, rate: 8.2, payout: true },
+  'PPF': { group: 'Retirement & small savings', method: 'recurring', compounding: 1, rate: 7.1 },
+  'EPF': { group: 'Retirement & small savings', method: 'recurring', compounding: 1, rate: 8.25 },
+  'Sukanya Samriddhi (SSY)': { group: 'Retirement & small savings', method: 'recurring', compounding: 1, rate: 8.2 },
+  'NPS': { group: 'Retirement & small savings', method: 'manual' },
+  'Sovereign Gold Bond': { group: 'Gold & silver', method: 'grams', metal: 'gold' },
+  'Gold (coins, bars, jewellery)': { group: 'Gold & silver', method: 'grams', metal: 'gold' },
+  'Silver': { group: 'Gold & silver', method: 'grams', metal: 'silver' },
+  'House / flat': { group: 'Property', method: 'appreciate', rate: 5 },
+  'Land / plot': { group: 'Property', method: 'appreciate', rate: 6 },
+  'Car': { group: 'Vehicles & things', method: 'depreciate', rate: 15 },
+  'Two-wheeler': { group: 'Vehicles & things', method: 'depreciate', rate: 15 },
+  'Gadget / equipment': { group: 'Vehicles & things', method: 'depreciate', rate: 30 },
+  'Bank account / cash': { group: 'Cash', method: 'manual' },
+  'Insurance (surrender value)': { group: 'Other assets', method: 'manual' },
+  'Crypto': { group: 'Other assets', method: 'manual' },
+  'US / foreign stocks': { group: 'Other assets', method: 'manual' },
+  'ESOP / unlisted shares': { group: 'Other assets', method: 'manual' },
+  'Money lent to someone': { group: 'Other assets', method: 'manual' },
+  'Other': { group: 'Other assets', method: 'manual' },
+};
+// Small-savings rates for Oct–Dec 2026 (Ministry of Finance, announced 30 Sep 2026); EPF 8.25% for FY 2025-26. Used only as defaults for new entries.
+const RATES_AS_OF = 'Oct–Dec 2026';
+const LOAN_TYPES = ['Education loan', 'Home loan', 'Car / bike loan', 'Personal loan', 'Credit card / BNPL', 'Borrowed from family', 'Other loan'];
 const TIPS = [
   ['Why SIPs work in falls', 'A fixed amount buys more units when prices are low. Over years, that lowers your average cost: the main reason to keep SIPs running when markets drop.'],
   ['Direct vs Regular', 'The same fund comes in two plans. Direct skips the distributor commission, so it costs about 0.5–1.5% less a year. Over 20 years that can be 15–25% more money.'],
@@ -37,6 +72,7 @@ const ICONS = {
   funds: '<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>',
   sips: '<polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>',
   stocks: '<polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/>',
+  networth: '<path d="M3 21h18"/><path d="M5 21V9l7-5 7 5v12"/><path d="M9 21v-6h6v6"/>',
   others: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M20 12c0 1.66-3.58 3-8 3s-8-1.34-8-3"/><path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/>',
   analyzer: '<path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/>',
   settings: '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>',
@@ -59,7 +95,7 @@ const ICONS = {
 const icon = (n) => `<svg class="i" viewBox="0 0 24 24">${ICONS[n]}</svg>`;
 
 const NAV = [
-  ['dashboard', 'Portfolio'], ['goals', 'Goals'], ['review', 'Monthly review'], ['plan', 'Plan & journal'], ['funds', 'Mutual funds'], ['sips', 'SIPs'], ['stocks', 'Stocks'],
+  ['dashboard', 'Portfolio'], ['networth', 'Net worth'], ['goals', 'Goals'], ['review', 'Monthly review'], ['plan', 'Plan & journal'], ['funds', 'Mutual funds'], ['sips', 'SIPs'], ['stocks', 'Stocks'],
   ['others', 'Gold & other'], ['analyzer', 'Analyzer'], ['settings', 'Settings'],
 ];
 
@@ -169,6 +205,7 @@ async function refreshAll({ quiet = false, force = false } = {}) {
   if (added.length) state.mfTx.push(...added);
   await pool(syms, 5, async (s) => { try { await fetchStock(s); } catch (e) { errors.push(s + ': ' + e.message); } tick(); });
   await loadBenchmark().catch(() => {}); tick();
+  if ((state.assets || []).some((a) => a.method === 'grams')) await fetchMetals().catch(() => {});
   state.settings.lastRefresh = Date.now();
   save(); progress(null);
   refreshing = false; btn.classList.remove('spin');
@@ -184,6 +221,15 @@ async function fetchStock(symbol) {
   const meta = res?.chart?.result?.[0]?.meta;
   if (!meta || meta.regularMarketPrice == null) throw new Error('not found');
   state.cache.prices[symbol] = { price: meta.regularMarketPrice, prevClose: meta.previousClose ?? meta.chartPreviousClose ?? null, name: meta.longName || meta.shortName || symbol, fetchedAt: Date.now() };
+}
+
+// Gold/silver in INR per gram: international futures price × USD/INR ÷ 31.1035 g per troy ounce, plus India's import duty.
+async function fetchMetals() {
+  const px = async (sym) => (await window.api.getJSON(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=1d&interval=1d`))?.chart?.result?.[0]?.meta?.regularMarketPrice;
+  const [g, sv, fx] = await Promise.all([px('GC=F'), px('SI=F'), px('USDINR=X')]);
+  if (!fx) throw new Error('no fx');
+  const duty = 1 + (state.settings.metalDuty ?? 15) / 100;
+  state.cache.metal = { gold: g ? (g * fx / 31.1035) * duty : state.cache.metal?.gold, silver: sv ? (sv * fx / 31.1035) * duty : state.cache.metal?.silver, at: Date.now() };
 }
 
 async function loadSchemes() {
@@ -311,7 +357,7 @@ const segHTML = (opts, cur, attr) => `<div class="seg">${opts.map((o) => `<butto
 // ---------- render ----------
 let lastSum = null;
 function render() {
-  const counts = { goals: (state.goals || []).length, funds: Core.mfHoldings(state, hist).length, sips: state.sips.filter((s) => !s.endDate).length, stocks: state.stocks.length, others: state.others.length };
+  const counts = { networth: (state.assets || []).length + (state.loans || []).length, goals: (state.goals || []).length, funds: Core.mfHoldings(state, hist).length, sips: state.sips.filter((s) => !s.endDate).length, stocks: state.stocks.length, others: state.others.length };
   $('#nav').innerHTML = NAV.map(([k, label]) => `<button data-view="${k}" class="${k === view ? 'active' : ''}">${icon(k)}${label}${counts[k] ? `<span class="count">${counts[k]}</span>` : ''}</button>`).join('');
   $$('#nav button').forEach((b) => (b.onclick = () => { view = b.dataset.view; render(); $('#main').scrollTop = 0; }));
   const hcs = Core.dataHealth(state).filter((x) => x.level === 'warn').length;
@@ -386,6 +432,57 @@ const VIEWS = {
         <div class="tile"><h2>Portfolio history ${segHTML(['6M', '1Y', '3Y', 'All'], ui.range === '3M' ? '6M' : ui.range, 'data-range')}</h2><div class="chart" id="growthChart"></div></div>
       </div>
     </div>`;
+  },
+
+  networth() {
+    const s = lastSum, nw = Core.netWorth(state, s), today = Core.todayISO();
+    const snaps = Object.entries(state.snapshots || {}).filter(([, v]) => v.net != null).sort(([a], [b]) => (a < b ? -1 : 1));
+    const prev = snaps.filter(([m]) => m < today.slice(0, 7)).at(-1);
+    const groups = {};
+    nw.items.forEach((it) => { const g = ASSET_TYPES[it.a.type]?.group || 'Other assets'; (groups[g] ||= []).push(it); });
+    const parts = [{ name: 'Market investments', value: nw.investments }, ...Object.entries(groups).map(([g, l]) => ({ name: g, value: l.reduce((a, i) => a + i.value, 0) }))].filter((p) => p.value > 0).sort((a, b) => b.value - a.value);
+    const how = (it) => {
+      const a = it.a;
+      switch (a.method) {
+        case 'deposit': return `${a.rate}% · ${a.payout ? 'interest paid out' : 'compounding'}${a.maturity ? ` · matures ${fmtDate(a.maturity)}` : ''}${it.matured ? ' · <span class="neg">matured</span>' : ''}`;
+        case 'recurring': return `${a.rate}% a year${a.plan?.amount ? ` · ${inr(a.plan.amount)} a ${a.plan.every === 'year' ? 'year' : 'month'}` : ''}`;
+        case 'appreciate': return `${(a.revals || []).length ? 'Valued ' + fmtDate(a.revals.at(-1).date, false) + ', then ' : 'Estimated at '}${a.rate}% a year`;
+        case 'depreciate': return `Loses ${a.rate ?? 15}% a year (estimate)`;
+        case 'grams': return `${priv() ? '••' : a.grams} g ${a.metal || 'gold'}${it.perGram ? ` · ${inr(it.perGram)}/g` : ' · price not loaded'}`;
+        default: return (a.revals || []).length ? `Updated ${fmtDate(a.revals.at(-1).date, false)}` : 'Value you enter';
+      }
+    };
+    const ORDER = ['Cash', 'Deposits & bonds', 'Small savings', 'Retirement & small savings', 'Gold & silver', 'Property', 'Vehicles & things', 'Other assets'];
+    const maturing = nw.items.filter((i) => i.a.maturity && i.a.maturity >= today && Core.daysBetween(today, i.a.maturity) <= 365).sort((x, y) => (x.a.maturity < y.a.maturity ? -1 : 1));
+    return `
+    <div class="head"><div><h1>Net worth</h1><div class="sub">Everything you own, minus everything you owe</div></div>
+      <div class="actions"><button class="btn" data-act="family-sheet">For my family (PDF)</button><button class="btn" data-act="add-loan">${icon('plus')}Loan</button><button class="btn primary" data-act="add-asset">${icon('plus')}Asset</button></div></div>
+    <div class="stats5" style="grid-template-columns:1.4fr 1fr 1fr 1fr">
+      <div class="tile stat"><div class="k">Net worth</div><div class="v" style="font-size:32px">${inr(nw.net)}</div><div class="s ${prev ? cls(nw.net - prev[1].net) : 'muted'}">${prev ? `${signed(nw.net - prev[1].net)} since ${new Date(+prev[0].slice(0, 4), +prev[0].slice(5) - 1, 1).toLocaleDateString('en-IN', { month: 'short' })}` : 'History builds month by month'}</div></div>
+      <div class="tile stat"><div class="k">Market investments</div><div class="v">${inr(nw.investments)}</div><div class="s muted">funds, stocks, gold & other</div></div>
+      <div class="tile stat"><div class="k">Other assets</div><div class="v">${inr(nw.physical)}</div><div class="s muted">${nw.items.length} item${nw.items.length === 1 ? '' : 's'}</div></div>
+      <div class="tile stat"><div class="k">You owe</div><div class="v ${nw.debt ? 'neg' : ''}">${inr(nw.debt)}</div><div class="s muted">${nw.loans.length ? nw.loans.length + ' loan' + (nw.loans.length > 1 ? 's' : '') + ' · ' + inr(nw.loans.reduce((a, l) => a + (l.done ? 0 : l.emi), 0)) + '/month' : 'No loans'}</div></div>
+    </div>
+    <div class="row two" style="margin-top:16px">
+      <div class="panel"><div class="panel-head"><h2>What it's made of</h2></div>${allocation(parts)}</div>
+      <div class="panel"><div class="panel-head"><h2>Net worth by month</h2><span class="note">saved each month you open the app</span></div>
+        ${snaps.length > 1 ? `<div class="chart" id="nwChart"></div>` : '<div class="muted">The chart starts after your second month. Open the app at least once a month and it fills in by itself.</div>'}
+        ${maturing.length ? `<div class="panel-head" style="margin-top:16px"><h2>Maturing in the next 12 months</h2></div>${maturing.map((i) => `<div class="hbar" style="grid-template-columns:1fr auto auto"><span>${esc(i.a.name)}</span><span class="small muted">${fmtDate(i.a.maturity)}</span><span>${inr(i.atMaturity)}</span></div>`).join('')}` : ''}</div>
+    </div>
+    ${ORDER.filter((g) => groups[g]).map((g) => `<div class="panel" style="margin-top:16px"><div class="panel-head"><h2>${esc(g)}</h2><span class="note">${inr(groups[g].reduce((a, i) => a + i.value, 0))}</span></div>
+      <table><thead><tr><th>Name</th><th>How it's valued</th><th>Put in</th><th>Value now</th><th>Change</th><th></th></tr></thead><tbody>
+      ${groups[g].sort((x, y) => y.value - x.value).map((it) => `<tr><td><div class="name">${esc(it.a.name)}</div><div class="meta">${esc(it.a.type)}${it.a.notes ? ' · ' + esc(it.a.notes) : ''}</div></td>
+        <td class="small muted" style="white-space:normal;max-width:300px">${how(it)}</td><td>${inr(it.invested)}</td><td>${inr(it.value)}${it.estimated ? '<div class="meta">estimate</div>' : ''}</td>
+        <td class="${cls(it.value - it.invested)}">${it.invested ? signed(it.value - it.invested) : '—'}</td>
+        <td><div class="row-actions">${['manual', 'appreciate', 'recurring'].includes(it.a.method) ? `<button class="icon-btn" data-act="reval-asset" data-id="${it.a.id}" title="Update the value">${icon('refresh')}</button>` : ''}<button class="icon-btn" data-act="edit-asset" data-id="${it.a.id}" title="Edit">${icon('edit')}</button><button class="icon-btn" data-act="del-asset" data-id="${it.a.id}" title="Delete">${icon('trash')}</button></div></td></tr>`).join('')}
+      </tbody></table></div>`).join('')}
+    ${nw.loans.length ? `<div class="panel" style="margin-top:16px"><div class="panel-head"><h2>Loans</h2><span class="note">${inr(nw.debt)} outstanding</span></div>
+      <table><thead><tr><th>Loan</th><th>Rate</th><th>EMI</th><th>Paid / left</th><th>Next EMI</th><th>Outstanding</th><th>Interest paid</th><th></th></tr></thead><tbody>
+      ${nw.loans.map((l) => `<tr><td><div class="name">${esc(l.l.name)}</div><div class="meta">${esc(l.l.type)}</div></td><td>${l.l.rate}%</td><td>${inr(l.emi)}</td><td>${l.paid} / ${l.left}</td><td>${l.next ? fmtDate(l.next, false) : '—'}</td><td class="${l.done ? 'pos' : ''}">${l.done ? 'Closed' : inr(l.outstanding)}</td><td class="muted">${inr(l.interestPaid)}</td>
+        <td><div class="row-actions"><button class="icon-btn" data-act="edit-loan" data-id="${l.l.id}">${icon('edit')}</button><button class="icon-btn" data-act="del-loan" data-id="${l.l.id}">${icon('trash')}</button></div></td></tr>`).join('')}
+      </tbody></table></div>` : ''}
+    ${!nw.items.length && !nw.loans.length ? `<div class="panel" style="margin-top:16px"><div class="empty">Add your bank balance, FDs, PPF/EPF, gold, property, vehicles and any loans to see your full net worth in one place.<br><button class="btn primary" data-act="add-asset">${icon('plus')}Add an asset</button></div></div>` : ''}
+    <p class="disclaimer">Property, vehicles and some deposits are estimates from the rates you set. Update property with a recent valuation now and then, and EPF/PPF with the balance from your passbook. Gold uses the international price × USD/INR plus India's import duty (${state.settings.metalDuty ?? 15}%, editable in Settings).</p>`;
   },
 
   plan() {
@@ -572,7 +669,7 @@ const VIEWS = {
   others() {
     const hs = lastSum.ot;
     return `
-    <div class="head"><div><h1>Gold & other</h1><div class="sub">Gold, FDs, bonds, PPF, crypto. Update the value whenever you check it.</div></div>
+    <div class="head"><div><h1>Gold & other</h1><div class="sub">Simple value-you-type entries. For FDs, PPF/EPF, gold by grams, property and loans, the <button class="link" data-go="networth">Net worth</button> page works out the value for you; don't add the same thing in both places.</div></div>
       <div class="actions"><button class="btn primary" data-act="add-other">${icon('plus')}Add</button></div></div>
     <div class="panel">${hs.length ? `<table><thead><tr><th>Name</th><th>Since</th><th>Invested</th><th>Value</th><th>Gain</th><th>XIRR</th><th></th></tr></thead><tbody>
     ${hs.map((h) => `<tr><td><div class="name">${esc(h.name)}</div><div class="meta">${esc(h.category)}${h.notes ? ' · ' + esc(h.notes) : ''}</div></td>
@@ -675,6 +772,10 @@ const VIEWS = {
       <label class="check-row" style="padding:0"><input type="checkbox" id="setNotify" ${state.settings.notify !== false ? 'checked' : ''}/> Show reminders</label>
       <label class="check-row" style="padding:6px 0 0"><input type="checkbox" id="setLogin"/> Start Money Hub quietly when Windows starts, so reminders arrive even if you haven't opened it</label>
       <div class="actions" style="margin-top:12px"><button class="btn" data-act="test-notify">Send a test reminder</button></div></div>
+    <div class="panel" style="max-width:720px"><div class="panel-head"><h2>Gold &amp; silver price</h2></div>
+      <p class="muted" style="margin-top:0">Worked out from the international price × USD/INR, plus India's import duty. The duty was raised to about 15% in May 2026; change it here if the government changes it again.</p>
+      <div class="form" style="max-width:260px"><label>Import duty (%)<input type="number" id="metalDuty" value="${state.settings.metalDuty ?? 15}" step="0.5" min="0" max="40"/></label></div>
+      ${state.cache.metal ? `<p class="small muted" style="margin:10px 0 0">Now: gold ${inr(state.cache.metal.gold)}/g · silver ${inr(state.cache.metal.silver)}/g</p>` : ''}</div>
     <div class="panel" style="max-width:720px"><div class="panel-head"><h2>Prices</h2></div>
       <p class="muted" style="margin-top:0">Fund NAVs come from AMFI (via mfapi.in) and are published each evening on working days. Full histories are saved on disk, so after the first download only the latest NAV is fetched. Stock prices come from Yahoo Finance.</p>
       <div class="actions"><button class="btn" data-act="force-refresh">Re-download all fund histories</button></div></div>
@@ -687,11 +788,17 @@ const VIEWS = {
 const checkHTML = (c) => `<div class="check ${c.level}"><div><div class="t">${esc(c.title)}</div><div class="b">${esc(c.body)}</div></div></div>`;
 
 const AFTER = {
+  networth(main) {
+    const el = $('#nwChart', main); if (!el) return;
+    const rows = Object.entries(state.snapshots || {}).filter(([, v]) => v.net != null).sort(([a], [b]) => (a < b ? -1 : 1)).map(([m, v]) => ({ date: m + '-15', net: v.net, assets: v.assets ?? v.value }));
+    lineChart(el, rows, [{ key: 'net', label: 'Net worth', color: 'var(--chart-1)', fill: true }, { key: 'assets', label: 'Assets', color: 'var(--chart-2)', dash: true }], { height: 220 });
+  },
   plan(main) { const pm = $('#planMonthly', main); if (pm) pm.onchange = () => { state.settings.planMonthly = Math.max(0, parseFloat(pm.value) || 0); save(); render(); }; },
   review(main) { const sel = $('#monthSel', main); if (sel) sel.onchange = () => { ui.month = sel.value; render(); }; },
   settings(main) {
     window.api.updateState().then(paintUpdate);
     paintBackups(main);
+    const md = $('#metalDuty', main); md.onchange = () => { state.settings.metalDuty = Math.max(0, parseFloat(md.value) || 0); save(); fetchMetals().then(() => { save(); render(); }).catch(() => {}); };
     const bo = $('#bkOn', main); bo.onchange = () => { state.settings.autoBackup = bo.checked; save(); if (bo.checked) autoBackup(true).then(() => paintBackups(main)); render(); };
     const n = $('#setNotify', main), l = $('#setLogin', main);
     n.onchange = () => { state.settings.notify = n.checked; save(); if (n.checked) checkReminders(true); };
@@ -782,28 +889,38 @@ async function act(a, d) {
     case 'check-update': { const r = await window.api.checkUpdate(); paintUpdate(r); if (r.status === 'latest') toast('You have the latest version'); return; }
     case 'install-update': return installUpdate();
     case 'test-notify': return notify('Reminders are on', 'This is how Money Hub will remind you about SIPs, goals and tax deadlines.', 'test-' + Date.now());
+    case 'family-sheet': return familySheet();
+    case 'add-asset': return formAsset();
+    case 'edit-asset': return formAsset(state.assets.find((x) => x.id === d.id));
+    case 'reval-asset': return formReval(state.assets.find((x) => x.id === d.id));
+    case 'del-asset': { const a = state.assets.find((x) => x.id === d.id); if (!a || !(await confirmBox(`Remove ${a.name}?`, 'Remove', true))) return; state.assets = state.assets.filter((x) => x !== a); save(); return render(); }
+    case 'add-loan': return formLoan();
+    case 'edit-loan': return formLoan(state.loans.find((x) => x.id === d.id));
+    case 'del-loan': { const l = state.loans.find((x) => x.id === d.id); if (!l || !(await confirmBox(`Remove ${l.name}?`, 'Remove', true))) return; state.loans = state.loans.filter((x) => x !== l); save(); return render(); }
     case 'edit-mix': return formMix();
     case 'add-note': return formNote();
     case 'del-note':
       if (!(await confirmBox('Delete this note?', 'Delete', true))) return;
       state.journal = state.journal.filter((e) => e.id !== d.id); save(); return render();
-    case 'bk-now': { await autoBackup(true); toast('Backed up'); return render(); }
+    case 'bk-now': { if (await autoBackup(true)) toast('Backed up'); else if (!state.mfTx.length) toast('Nothing to back up yet'); return render(); }
     case 'bk-dir': { const dir = await window.api.backupChooseDir(); if (!dir) return; state.settings.backupDir = dir; save(); await autoBackup(true); toast('Backups will go to the new folder'); return render(); }
     case 'bk-open': return window.api.backupOpenDir(state.settings.backupDir);
     case 'bk-restore': {
-      const data = await window.api.backupRead(d.path).catch(() => null);
+      const data = await window.api.backupRead(d.path, state.settings.backupDir || null).catch(() => null);
       if (!data) return toast("That backup couldn't be read", true);
       const n = (data.mfTx || []).length;
       if (!(await confirmBox(`Restore the backup from ${fmtDate(d.day)}? It has ${n} fund entries. Everything now in the app is replaced, but today's state is backed up first so you can undo.`, 'Restore', true))) return;
-      await autoBackup(true);
-      state = Core.migrate(data); save(); await loadCachedHistories(); render(); toast('Backup restored'); return refreshAll({ quiet: true });
+      if (!(await safetyCopy())) return;
+      const keep = (({ lastBackup, backupDir, autoBackup, theme, privacy, notify, notified, metalDuty }) => ({ lastBackup, backupDir, autoBackup, theme, privacy, notify, notified, metalDuty }))(state.settings);
+      state = Core.migrate(data); Object.assign(state.settings, keep);
+      save(); await loadCachedHistories(); render(); toast('Backup restored. A safety copy of what you had is in the backup list.'); return refreshAll({ quiet: true });
     }
     case 'export-tx': return exportTransactions();
     case 'export-gains': return exportGains();
     case 'force-refresh': return refreshAll({ force: true });
     case 'reset':
       if (!(await confirmBox('Delete all data? Export a backup first if you might want it back.', 'Delete everything', true))) return;
-      await autoBackup(true);
+      if (!(await safetyCopy())) return;
       state = Core.migrate({ settings: state.settings }); save(); return render();
   }
 }
@@ -1154,6 +1271,125 @@ function formNote(pre = {}) {
   });
 }
 
+function formAsset(ex) {
+  const a = ex || { type: 'Fixed deposit' };
+  const types = Object.entries(ASSET_TYPES).reduce((g, [k, v]) => ((g[v.group] ||= []).push(k), g), {});
+  openModal(ex ? `Edit ${esc(a.name)}` : 'Add an asset', `
+    <div class="form" id="af">
+      <div class="two"><label>Type<select name="type">${Object.entries(types).map(([g, l]) => `<optgroup label="${esc(g)}">${l.map((t) => `<option ${t === a.type ? 'selected' : ''}>${esc(t)}</option>`).join('')}</optgroup>`).join('')}</select></label>
+        <label>Name<input name="name" value="${esc(a.name || '')}" placeholder="e.g. SBI FD, Home in Coimbatore"/></label></div>
+      <div id="af-fields"></div>
+      <div class="two"><label>Owner<input name="owner" value="${esc(a.owner || '')}" placeholder="Me, or a family member"/></label>
+        <label>Nominee / where the papers are<input name="notes" value="${esc(a.notes || '')}" placeholder="e.g. Nominee: Amma · bond in the blue file"/></label></div>
+      <div class="foot"><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Save</button></div></div>`, (root) => {
+    const fields = () => {
+      const t = $('[name=type]', root).value, def = ASSET_TYPES[t], m = def.method;
+      const v = (k, d = '') => (ex && ex.type === t ? a[k] ?? d : d);
+      const rate = v('rate', def.rate ?? '');
+      const rateNote = def.rate != null ? `<div class="hint">Default is the current rate (${RATES_AS_OF}). Use the rate on your certificate or receipt: it stays fixed for its whole term.</div>` : '';
+      const f = {
+        deposit: `<div class="two"><label>Amount invested (₹)<input type="number" name="principal" value="${v('principal')}" min="0"/></label><label>Interest rate (% a year)<input type="number" name="rate" step="0.01" value="${rate}"/></label></div>
+          <div class="two"><label>Start date<input type="date" name="start" value="${v('start', Core.todayISO())}"/></label><label>Maturity date<input type="date" name="maturity" value="${v('maturity')}"/></label></div>
+          <div class="two"><label>Interest added<select name="compounding">${[[4, 'Quarterly'], [12, 'Monthly'], [2, 'Half-yearly'], [1, 'Yearly']].map(([n, l]) => `<option value="${n}" ${n === (v('compounding', def.compounding)) ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+          <label class="check-row"><input type="checkbox" name="payout" ${v('payout', def.payout) ? 'checked' : ''}/> Interest is paid out to my bank (not reinvested)</label></div>${rateNote}`,
+        recurring: `<div class="two"><label>Balance now, from passbook / statement (₹)<input type="number" name="openAmt" value="${v('opening')?.amount ?? ''}" min="0"/></label><label>As on<input type="date" name="openDate" value="${v('opening')?.date ?? Core.todayISO()}"/></label></div>
+          <div class="two"><label>Regular contribution (₹)<input type="number" name="planAmt" value="${v('plan')?.amount ?? ''}" min="0" placeholder="${t === 'EPF' ? 'Your + employer share' : ''}"/></label><label>How often<select name="planEvery"><option value="month" ${v('plan')?.every !== 'year' ? 'selected' : ''}>Every month</option><option value="year" ${v('plan')?.every === 'year' ? 'selected' : ''}>Every year</option></select></label></div>
+          <div class="two"><label>Interest rate (% a year)<input type="number" name="rate" step="0.01" value="${rate}"/></label><label>Maturity / lock-in ends (optional)<input type="date" name="maturity" value="${v('maturity')}"/></label></div>${rateNote}
+          <div class="hint">Contributions are added from the "as on" date onwards. ${t === 'PPF' ? 'PPF credits interest once a year on the lowest monthly balance, so the estimate can differ slightly; update the balance from your passbook each April.' : ''}</div>`,
+        appreciate: `<div class="two"><label>Bought for, incl. registration (₹)<input type="number" name="cost" value="${v('cost')}" min="0"/></label><label>Bought on<input type="date" name="date" value="${v('date', Core.todayISO())}"/></label></div>
+          <div class="two"><label>Expected growth (% a year)<input type="number" name="rate" step="0.5" value="${rate}"/></label><label>Current market value, if you know it (₹)<input type="number" name="reval" min="0" placeholder="Leave empty to estimate"/></label></div>
+          <div class="hint">Property prices vary a lot by area. A valuation, recent sale nearby or a bank estimate is better than a growth rate; update it once a year.</div>`,
+        depreciate: `<div class="two"><label>Bought for (₹)<input type="number" name="cost" value="${v('cost')}" min="0"/></label><label>Bought on<input type="date" name="date" value="${v('date', Core.todayISO())}"/></label></div>
+          <div class="two"><label>Loses value (% a year)<input type="number" name="rate" step="1" value="${rate}"/></label><div></div></div>`,
+        grams: `<div class="two"><label>Weight (grams)<input type="number" name="grams" step="0.001" value="${v('grams')}" min="0"/></label><label>Paid (₹)<input type="number" name="cost" value="${v('cost')}" min="0"/></label></div>
+          <div class="two"><label>Bought on<input type="date" name="date" value="${v('date', Core.todayISO())}"/></label><label>Adjust price by (%)<input type="number" name="premiumPct" step="0.5" value="${v('premiumPct', t.startsWith('Gold (coins') ? -8 : 0)}"/></label></div>
+          <div class="hint">${t === 'Sovereign Gold Bond' ? 'Enter 1 g for each unit. SGBs also pay 2.5% a year interest to your bank, not shown here.' : 'Jewellery usually sells for less than the 24-carat rate (lower purity, making charges), so a negative adjustment is realistic. For 22K, use about −8%.'}</div>`,
+        manual: `<div class="two"><label>Value now (₹)<input type="number" name="value" value="${v('value')}" min="0"/></label><label>Amount put in (₹, optional)<input type="number" name="cost" value="${v('cost')}" min="0"/></label></div>`,
+      }[m];
+      $('#af-fields', root).innerHTML = f;
+    };
+    fields();
+    $('[name=type]', root).onchange = fields;
+    $('[data-close]', root).onclick = closeModal;
+    $('[data-save]', root).onclick = () => {
+      const t = $('[name=type]', root).value, def = ASSET_TYPES[t];
+      const g = (n) => $(`[name=${n}]`, root), num = (n) => { const x = parseFloat(g(n)?.value); return isNaN(x) ? null : x; };
+      const name = g('name').value.trim() || t;
+      const rec = { type: t, method: def.method, name, owner: g('owner').value.trim(), notes: g('notes').value.trim(), metal: def.metal };
+      switch (def.method) {
+        case 'deposit': Object.assign(rec, { principal: num('principal'), rate: num('rate'), start: g('start').value, maturity: g('maturity').value || null, compounding: +g('compounding').value, payout: g('payout').checked });
+          if (!(rec.principal > 0) || rec.rate == null || !rec.start) return toast('Enter the amount, rate and start date', true); break;
+        case 'recurring': {
+          const od = g('openDate').value;
+          if (!od) return toast('Enter the "as on" date for the balance', true);
+          const nextStart = (d, every) => { const x = Core.parseISO(d); const n = new Date(x.getFullYear() + (every === 'year' ? 1 : 0), x.getMonth() + (every === 'year' ? 0 : 1), 1); return Core.toISO(new Date(n.getFullYear(), n.getMonth(), Math.min(x.getDate(), new Date(n.getFullYear(), n.getMonth() + 1, 0).getDate()))); };
+          Object.assign(rec, { rate: num('rate'), compounding: def.compounding, maturity: g('maturity').value || null, opening: num('openAmt') ? { amount: num('openAmt'), date: od } : null, plan: num('planAmt') ? { amount: num('planAmt'), every: g('planEvery').value, from: nextStart(od, g('planEvery').value), day: Core.parseISO(od).getDate() } : null, revals: [] });
+          if (!rec.opening && !rec.plan) return toast('Enter the balance or a regular contribution', true); break;
+        }
+        case 'appreciate': Object.assign(rec, { cost: num('cost'), date: g('date').value, rate: num('rate') ?? 0, revals: ex && ex.method === 'appreciate' ? ex.revals || [] : [] });
+          if (num('reval')) rec.revals = [...rec.revals, { date: Core.todayISO(), value: num('reval') }];
+          if (!(rec.cost > 0)) return toast('Enter what you paid', true); break;
+        case 'depreciate': Object.assign(rec, { cost: num('cost'), date: g('date').value, rate: num('rate') ?? 15 });
+          if (!(rec.cost > 0)) return toast('Enter what you paid', true); break;
+        case 'grams': Object.assign(rec, { grams: num('grams'), cost: num('cost') || 0, date: g('date').value, premiumPct: num('premiumPct') || 0 });
+          if (!(rec.grams > 0)) return toast('Enter the weight in grams', true); break;
+        default: {
+          const v = num('value') ?? 0;
+          const keepRevals = ex && ex.method === 'manual' ? ex.revals || [] : [];
+          const cur = ex && ex.method === 'manual' ? Core.assetValue(ex).value : null;
+          Object.assign(rec, { value: v, cost: num('cost'), revals: cur != null && Math.abs(cur - v) > 0.5 ? [...keepRevals, { date: Core.todayISO(), value: v }] : keepRevals });
+        }
+      }
+      state.assets ||= [];
+      if (ex) Object.assign(ex, rec); else state.assets.push({ id: Core.uid(), added: Core.todayISO(), ...rec });
+      save(); closeModal(); view = 'networth'; render();
+      if (def.method === 'grams' && !state.cache.metal) fetchMetals().then(() => { save(); render(); }).catch(() => {});
+    };
+  });
+}
+
+function formReval(a) {
+  if (!a) return;
+  const cur = Core.assetValue(a, Core.todayISO(), state.cache.metal || {});
+  openModal(`Update ${esc(a.name)}`, `
+    <div class="form"><div class="two"><label>${a.method === 'recurring' ? 'Balance from passbook / statement (₹)' : 'Value today (₹)'}<input type="number" name="v" value="${Math.round(cur.value)}" min="0"/></label><label>As on<input type="date" name="d" value="${Core.todayISO()}"/></label></div>
+      <div class="hint">${a.method === 'appreciate' ? 'From here on the estimate grows from this value at ' + a.rate + '% a year.' : 'The latest value you enter is what counts.'}</div>
+      ${(a.revals || []).length ? `<div class="small muted">Earlier: ${(a.revals || []).slice(-4).map((r) => `${fmtDate(r.date, false)} ${inr(r.value)}`).join(' · ')}</div>` : ''}
+      <div class="foot"><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Save</button></div></div>`, (root) => {
+    $('[data-close]', root).onclick = closeModal;
+    $('[data-save]', root).onclick = () => {
+      const v = parseFloat($('[name=v]', root).value), d = $('[name=d]', root).value;
+      if (!(v >= 0) || !d) return toast('Enter a value and date', true);
+      if (a.method === 'recurring') { a.opening = { amount: v, date: d }; if (a.plan) { const x = Core.parseISO(d); const n = a.plan.every === 'year' ? new Date(x.getFullYear() + 1, x.getMonth(), 1) : new Date(x.getFullYear(), x.getMonth() + 1, 1); a.plan.from = Core.toISO(new Date(n.getFullYear(), n.getMonth(), Math.min(a.plan.day || x.getDate(), new Date(n.getFullYear(), n.getMonth() + 1, 0).getDate()))); } a.revals = []; }
+      else (a.revals ||= []).push({ date: d, value: v });
+      if (a.method === 'manual') a.value = v;
+      save(); closeModal(); render(); toast('Updated');
+    };
+  });
+}
+
+function formLoan(ex) {
+  const l = ex || {};
+  openModal(ex ? `Edit ${esc(l.name)}` : 'Add a loan', `
+    <div class="form">
+      <div class="two"><label>Type<select name="type">${LOAN_TYPES.map((t) => `<option ${t === l.type ? 'selected' : ''}>${t}</option>`).join('')}</select></label><label>Name<input name="name" value="${esc(l.name || '')}" placeholder="e.g. SBI education loan"/></label></div>
+      <div class="two"><label>Loan amount (₹)<input type="number" name="principal" value="${l.principal ?? ''}" min="0"/></label><label>Interest rate (% a year)<input type="number" name="rate" step="0.05" value="${l.rate ?? ''}"/></label></div>
+      <div class="two"><label>Tenure (months)<input type="number" name="months" value="${l.months ?? ''}" min="1"/></label><label>First EMI date<input type="date" name="start" value="${l.start || Core.todayISO()}"/></label></div>
+      <div class="two"><label>EMI (₹, optional)<input type="number" name="emi" value="${l.emi ?? ''}" placeholder="Worked out if empty"/></label><label>Outstanding per lender (₹, optional)<input type="number" name="override" value="${l.override ?? ''}" placeholder="Overrides the estimate"/></label></div>
+      <div class="hint">For an education loan still in its moratorium, put the first EMI date in the future; the outstanding stays at the loan amount until then. Interest that builds up during the moratorium isn't added, so use "Outstanding per lender" for the exact figure; it stays fixed until you change it, so update it from your loan statement now and then.</div>
+      <div class="foot"><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Save</button></div></div>`, (root) => {
+    $('[data-close]', root).onclick = closeModal;
+    $('[data-save]', root).onclick = () => {
+      const n = (k) => { const x = parseFloat($(`[name=${k}]`, root).value); return isNaN(x) ? null : x; };
+      const rec = { type: $('[name=type]', root).value, name: $('[name=name]', root).value.trim() || $('[name=type]', root).value, principal: n('principal'), rate: n('rate') ?? 0, months: n('months'), start: $('[name=start]', root).value, emi: n('emi'), override: n('override') };
+      if (!(rec.principal > 0) || !(rec.months > 0)) return toast('Enter the loan amount and tenure', true);
+      state.loans ||= [];
+      if (ex) Object.assign(ex, rec); else state.loans.push({ id: Core.uid(), ...rec });
+      save(); closeModal(); view = 'networth'; render();
+    };
+  });
+}
+
 function formStock(ex = {}) {
   const editing = !!ex.id;
   const [base, suffix] = (ex.symbol || '').split('.');
@@ -1284,7 +1520,7 @@ function casPreview(file, parsed) {
       busy(e.target, true, 'Importing…');
       const codes = funds.filter((f) => chosen.has(f.isin) && f.schemeCode).map((f) => String(f.schemeCode));
       await pool(codes, 5, (c) => ensureHist(c).catch(() => null));
-      await autoBackup(true); // safety copy before the statement replaces entries
+      if (!(await safetyCopy())) { busy(e.target, false, 'Import'); return; }
       const stats = Core.applyCas(state, parsed, [...chosen]);
       const added = Core.pendingSipTransactions(state, hist);
       state.mfTx.push(...added);
@@ -1296,22 +1532,54 @@ function casPreview(file, parsed) {
 }
 
 // ---------- automatic backups ----------
-async function autoBackup(force = false) {
-  if (!force && state.settings.autoBackup === false) return;
+// Daily copy (auto) or a safety copy before something destructive. Returns true if a copy was written.
+async function autoBackup(force = false, safety = false) {
+  if (!force && state.settings.autoBackup === false) return false;
   const today = Core.todayISO();
-  if (!force && state.settings.lastBackup === today) return;
-  if (!state.mfTx.length && !state.stocks.length && !state.others.length && !(state.goals || []).length) return;
+  if (!force && state.settings.lastBackup === today) return true;
+  if (!state.mfTx.length && !state.stocks.length && !state.others.length && !(state.goals || []).length && !(state.assets || []).length) return false;
   try {
-    await window.api.backupRun(state, state.settings.backupDir || null, 30);
-    state.settings.lastBackup = today; save();
-  } catch (e) { if (force) toast("Couldn't back up: " + (e.message || 'folder not available'), true); }
+    await window.api.backupRun(state, state.settings.backupDir || null, 30, today, safety);
+    if (!safety) { state.settings.lastBackup = today; save(); }
+    return true;
+  } catch (e) { if (force) toast("Couldn't back up: " + (e.message || 'folder not available'), true); return false; }
+}
+// Before replacing or deleting data: take a safety copy, and ask before going on if that failed.
+async function safetyCopy() {
+  if (await autoBackup(true, true)) return true;
+  return confirmBox("Money Hub couldn't save a safety copy first (the backup folder may be missing or offline). Continue anyway?", 'Continue without a copy', true);
 }
 async function paintBackups(main) {
   const dirEl = $('#bkDir', main); if (!dirEl) return;
   dirEl.textContent = state.settings.backupDir || (await window.api.backupDefaultDir()) + ' (default)';
   const list = await window.api.backupList(state.settings.backupDir || null);
-  $('#bkList', main).innerHTML = list.length ? `<div class="small muted" style="margin-bottom:6px">${list.length} backup${list.length > 1 ? 's' : ''} in this folder</div>` + list.slice(0, 6).map((b) => `<div class="hbar" style="grid-template-columns:1fr auto auto"><span>${fmtDate(b.day)}</span><span class="small muted">${(b.bytes / 1024).toFixed(0)} KB</span><button class="btn" data-act="bk-restore" data-path="${esc(b.path)}" data-day="${b.day}">Restore</button></div>`).join('') : '<div class="small muted">No backups in this folder yet.</div>';
+  $('#bkList', main).innerHTML = list.length ? `<div class="small muted" style="margin-bottom:6px">${list.length} backup${list.length > 1 ? 's' : ''} in this folder</div>` + list.slice(0, 8).map((b) => `<div class="hbar" style="grid-template-columns:1fr auto auto"><span>${fmtDate(b.day)}${b.safety ? ` <span class="small muted">· safety copy ${b.time}</span>` : ''}</span><span class="small muted">${(b.bytes / 1024).toFixed(0)} KB</span><button class="btn" data-act="bk-restore" data-path="${esc(b.path)}" data-day="${b.day}">Restore</button></div>`).join('') : '<div class="small muted">No backups in this folder yet.</div>';
   bind($('#bkList', main));
+}
+
+// ---------- family info sheet (PDF) ----------
+async function familySheet() {
+  const s = lastSum, nw = Core.netWorth(state, s), today = Core.todayISO();
+  const r = (n) => ((n || 0) < 0 ? '−₹' : '₹') + inrF.format(Math.abs(Math.round(n || 0)));
+  const h = (x) => esc(x == null ? '' : String(x));
+  const rows = (head, list) => list.length ? `<table><tr>${head.map((x) => `<th>${x}</th>`).join('')}</tr>${list.map((c) => `<tr>${c.map((x) => `<td>${x}</td>`).join('')}</tr>`).join('')}</table>` : '<p class="none">None</p>';
+  const folios = state.folios || {};
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Money Hub family sheet</title><style>
+    body{font:11pt Georgia,serif;color:#222;margin:0} h1{font-size:22pt;margin:0 0 4px} h2{font-size:13pt;margin:22px 0 6px;border-bottom:1px solid #c4552b;padding-bottom:3px;color:#9b3a1e}
+    .sub{color:#666;font:9.5pt Arial,sans-serif} table{width:100%;border-collapse:collapse;font:9.5pt Arial,sans-serif} th{text-align:left;color:#666;font-weight:normal;border-bottom:1px solid #ccc;padding:4px 6px} td{border-bottom:1px solid #eee;padding:5px 6px;vertical-align:top}
+    .box{border:1px solid #ddd;border-radius:6px;padding:10px 12px;font:10pt Arial,sans-serif;background:#faf6ef} .none{color:#888;font:9.5pt Arial,sans-serif}</style></head><body>
+    <h1>If you need to find my money</h1><div class="sub">Prepared with Money Hub on ${fmtDate(today)}. Values are estimates as of this date. Keep this somewhere safe.</div>
+    <h2>Summary</h2><div class="box">Net worth about <b>${r(nw.net)}</b>: investments ${r(nw.investments)}, other assets ${r(nw.physical)}, loans ${r(nw.debt)}.</div>
+    <h2>Mutual funds</h2><p class="sub">Contact the fund house (AMC) or the registrar (CAMS / KFintech) with the folio number and a death certificate to transmit units to the nominee. A consolidated statement (CAS) from camsonline.com lists every folio.</p>
+    ${rows(['Fund', 'Fund house', 'Folio', 'Units', 'Value'], s.mf.map((m) => [h(m.schemeName), h(m.house), h(folios[m.schemeCode] || 'see CAS'), m.units.toFixed(3), r(m.value)]))}
+    <h2>Stocks</h2>${rows(['Company', 'Symbol', 'Quantity', 'Value'], s.st.map((x) => [h(x.name), h(x.symbol), x.qty, r(x.value)]))}
+    <h2>Deposits, savings, property and other assets</h2>${rows(['What', 'Type', 'Owner', 'Value (approx.)', 'Matures', 'Nominee / where the papers are'], [...nw.items.map((i) => [h(i.a.name), h(i.a.type), h(i.a.owner || 'Me'), r(i.value), i.a.maturity ? fmtDate(i.a.maturity) : '', h(i.a.notes)]), ...s.ot.map((o) => [h(o.name), h(o.category), 'Me', r(o.value), '', h(o.notes)])])}
+    <h2>Loans</h2>${rows(['Loan', 'Type', 'Outstanding', 'EMI', 'Ends'], nw.loans.map((l) => [h(l.l.name), h(l.l.type), r(l.outstanding), r(l.emi), l.left ? l.left + ' months left' : 'Closed']))}
+    <h2>SIPs running</h2>${rows(['Fund', 'Amount', 'Date each month'], state.sips.filter((x) => !x.endDate).map((x) => [h(x.schemeName), r(x.amount), ordinal(x.day)]))}
+    <h2>Notes</h2><div class="box" style="min-height:80px">Bank accounts, insurance policies, password manager and anything else to know:</div>
+    </body></html>`;
+  const p = await window.api.savePdf(html, `money-hub-family-sheet-${today}.pdf`);
+  if (p) toast('Saved. Keep it somewhere safe, and tell someone you trust where it is.');
 }
 
 // ---------- exports ----------
@@ -1360,9 +1628,10 @@ function notify(title, body, key) {
 }
 function takeSnapshot() {
   const s = Core.summary(state, hist);
-  if (!s.value) return;
+  if (!s.value && !(state.assets || []).length) return;
   state.snapshots ||= {};
-  state.snapshots[Core.todayISO().slice(0, 7)] = { value: Math.round(s.value), invested: Math.round(s.invested), at: Core.todayISO() };
+  const nw = Core.netWorth(state, s);
+  state.snapshots[Core.todayISO().slice(0, 7)] = { value: Math.round(s.value), invested: Math.round(s.invested), assets: Math.round(nw.assets), debt: Math.round(nw.debt), net: Math.round(nw.net), at: Core.todayISO() };
   save();
 }
 function checkReminders() {
@@ -1435,7 +1704,7 @@ function paintUpdate(u) {
 }
 async function installUpdate() {
   if (!(await confirmBox(`Restart Money Hub to install version ${upd?.version}? It takes a few seconds and your data stays as it is.`, 'Restart now'))) return;
-  await autoBackup(true);
+  await autoBackup(true, true);
   await window.api.save(state);
   window.api.installUpdate();
 }

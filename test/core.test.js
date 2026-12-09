@@ -109,3 +109,47 @@ console.log('all tests passed');
   assert(r.some((x) => /more than 3 working days/.test(x.title)));
   console.log('health tests passed');
 }
+{
+  // FD: ₹1,00,000 at 7% quarterly for exactly 1 year (365 days) -> 107,185.9
+  const fd = C.assetValue({ method: 'deposit', principal: 100000, rate: 7, compounding: 4, start: '2025-01-01', maturity: '2027-01-01' }, '2026-01-01');
+  assert(Math.abs(fd.value - 107185.9) < 1, 'fd ' + fd.value);
+  assert(Math.abs(fd.atMaturity - 114888.0) < 5, 'fd maturity ' + fd.atMaturity);
+  // payout FD keeps principal as value
+  assert.equal(C.assetValue({ method: 'deposit', principal: 50000, rate: 7, start: '2025-01-01', payout: true }, '2026-01-01').value, 50000);
+  // PPF-like: 12000 deposited a year ago at 7.1% yearly
+  const ppf = C.assetValue({ method: 'recurring', rate: 7.1, compounding: 1, contribs: [{ date: '2025-01-01', amount: 12000 }] }, '2026-01-01');
+  assert(Math.abs(ppf.value - 12852) < 1, 'ppf ' + ppf.value);
+  // property 50L at 5%/yr for 2 years -> 55.125L ; revaluation overrides
+  assert(Math.abs(C.assetValue({ method: 'appreciate', cost: 5000000, rate: 5, date: '2024-01-01' }, '2026-01-01').value - 5512500) < 2000);
+  assert(Math.abs(C.assetValue({ method: 'appreciate', cost: 5000000, rate: 5, date: '2024-01-01', revals: [{ date: '2026-01-01', value: 6000000 }] }, '2026-01-01').value - 6000000) < 1);
+  // bike 1L, 15%/yr, 2 years -> 72,250
+  assert(Math.abs(C.assetValue({ method: 'depreciate', cost: 100000, rate: 15, date: '2024-01-01' }, '2026-01-01').value - 72250) < 300);
+  // gold grams
+  assert.equal(C.assetValue({ method: 'grams', grams: 2, metal: 'gold' }, '2026-01-01', { gold: 7000 }).value, 14000);
+  // loan: 5L at 10% for 60 months -> EMI 10,623.52 ; after 12 payments outstanding ~4,18,0xx
+  assert(Math.abs(C.emi(500000, 10, 60) - 10623.52) < 0.05);
+  const ln = C.loanStatus({ principal: 500000, rate: 10, months: 60, start: '2025-01-05' }, '2025-12-10');
+  assert.equal(ln.paid, 12); assert(ln.outstanding > 410000 && ln.outstanding < 420000, 'loan ' + ln.outstanding);
+  console.log('asset tests passed');
+}
+{
+  // EPF: opening 50,000 on 2025-04-01 + 3,600/month from 2025-04-01, 8.25% yearly, valued 2026-04-01
+  const e = C.assetValue({ method: 'recurring', rate: 8.25, compounding: 1, opening: { date: '2025-04-01', amount: 50000 }, plan: { amount: 3600, every: 'month', from: '2025-04-01' } }, '2026-04-01');
+  assert.equal(e.invested, 50000 + 13 * 3600);
+  assert(e.value > e.invested && e.value < e.invested * 1.0825, 'epf ' + e.value);
+  console.log('recurring plan tests passed');
+}
+{
+  assert.equal(C.migrate({ cache: { metal: { gold: 9000 } } }).cache.metal.gold, 9000);
+  const bad = C.assetValue({ method: 'recurring', rate: 7, opening: { date: '', amount: 100 } }, '2026-01-01');
+  assert(!isNaN(bad.value));
+  // plan from 28 Feb with day 31 keeps every month incl. Feb (clamped)
+  const pl = C.assetValue({ method: 'recurring', rate: 0, plan: { amount: 100, every: 'month', from: '2026-02-28', day: 31 } }, '2026-12-31');
+  assert.equal(pl.invested, 1100);
+  // maturity stops contributions & growth
+  const mt = C.assetValue({ method: 'recurring', rate: 10, maturity: '2026-06-30', plan: { amount: 100, every: 'month', from: '2026-01-01' } }, '2027-01-01');
+  assert.equal(mt.invested, 600);
+  // loan first EMI 31 Jan counts on 28 Feb
+  assert.equal(C.loanStatus({ principal: 100000, rate: 10, months: 12, start: '2026-01-31' }, '2026-02-28').paid, 2);
+  console.log('v3 review fixes verified');
+}

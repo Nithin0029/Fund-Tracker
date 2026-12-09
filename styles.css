@@ -405,3 +405,6 @@ ol.todo li { padding-left: 4px; }
 .hc .t { font-weight: 500; }
 .health-line .dot { margin: 0 3px; flex-shrink: 0; }
 .health-line { font-size: 13px; }
+
+#af-fields { display: grid; gap: 14px; }
+#af-fields:empty { display: none; }

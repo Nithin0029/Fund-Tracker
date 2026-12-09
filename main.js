@@ -220,37 +220,57 @@ ipcMain.handle('file:saveText', async (_e, name, content, ext = 'csv') => {
   return filePath;
 });
 // ---------- automatic backups ----------
-const BACKUP_RE = /^money-hub-(\d{4}-\d{2}-\d{2})\.json$/;
+const BACKUP_RE = /^money-hub-(\d{4}-\d{2}-\d{2})(?:-(safety)-(\d{6}))?\.json$/;
 const defaultBackupDir = () => path.join(app.getPath('documents'), 'Money Hub Backups');
 ipcMain.handle('backup:defaultDir', () => defaultBackupDir());
 ipcMain.handle('backup:chooseDir', async () => {
   const { canceled, filePaths } = await dialog.showOpenDialog(win, { title: 'Choose a folder for backups (a OneDrive or Google Drive folder keeps a copy off this laptop)', properties: ['openDirectory', 'createDirectory'] });
   return canceled || !filePaths.length ? null : filePaths[0];
 });
-ipcMain.handle('backup:run', async (_e, data, dir, keep = 30) => {
+ipcMain.handle('backup:run', async (_e, data, dir, keep = 30, day, safety = false) => {
   dir = dir || defaultBackupDir();
   await fsp.mkdir(dir, { recursive: true });
-  const day = new Date().toISOString().slice(0, 10);
-  const file = path.join(dir, `money-hub-${day}.json`);
+  const d = new Date();
+  day = day || `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; // local date, not UTC
+  const hms = `${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}${String(d.getSeconds()).padStart(2, '0')}`;
+  const file = path.join(dir, safety ? `money-hub-${day}-safety-${hms}.json` : `money-hub-${day}.json`);
   await fsp.writeFile(file, JSON.stringify(data), 'utf8');
-  // keep the newest `keep` daily backups; only ever touches files this app created
-  const mine = (await fsp.readdir(dir)).filter((f) => BACKUP_RE.test(f)).sort().reverse();
-  for (const old of mine.slice(keep)) await fsp.unlink(path.join(dir, old)).catch(() => {});
-  return { file, day, count: Math.min(mine.length, keep) };
+  // keep the newest daily copies and the newest 10 safety copies; only ever touches files this app created
+  const all = (await fsp.readdir(dir)).filter((f) => BACKUP_RE.test(f)).sort().reverse();
+  const daily = all.filter((f) => !f.includes('-safety-')), safe = all.filter((f) => f.includes('-safety-'));
+  for (const old of [...daily.slice(keep), ...safe.slice(10)]) await fsp.unlink(path.join(dir, old)).catch(() => {});
+  return { file, day };
 });
 ipcMain.handle('backup:list', async (_e, dir) => {
   dir = dir || defaultBackupDir();
   try {
     const names = (await fsp.readdir(dir)).filter((f) => BACKUP_RE.test(f)).sort().reverse();
-    return await Promise.all(names.map(async (n) => ({ name: n, day: n.match(BACKUP_RE)[1], path: path.join(dir, n), bytes: (await fsp.stat(path.join(dir, n))).size })));
+    return await Promise.all(names.map(async (n) => { const m = n.match(BACKUP_RE); return { name: n, day: m[1], safety: !!m[2], time: m[3] ? `${m[3].slice(0, 2)}:${m[3].slice(2, 4)}` : null, path: path.join(dir, n), bytes: (await fsp.stat(path.join(dir, n))).size }; }));
   } catch { return []; }
 });
-ipcMain.handle('backup:read', async (_e, file) => {
-  if (!BACKUP_RE.test(path.basename(file))) throw new Error('Not a Money Hub backup');
-  return JSON.parse(await fsp.readFile(file, 'utf8'));
+ipcMain.handle('backup:read', async (_e, file, dir) => {
+  dir = path.resolve(dir || defaultBackupDir());
+  const full = path.resolve(file);
+  if (path.dirname(full) !== dir || !BACKUP_RE.test(path.basename(full))) throw new Error('Not a Money Hub backup in the backup folder');
+  const data = JSON.parse(await fsp.readFile(full, 'utf8'));
+  if (!data || typeof data !== 'object' || ['mfTx', 'sips', 'stocks', 'others'].some((k) => data[k] != null && !Array.isArray(data[k]))) throw new Error('Backup file is damaged');
+  return data;
 });
 ipcMain.handle('backup:openDir', async (_e, dir) => { dir = dir || defaultBackupDir(); await fsp.mkdir(dir, { recursive: true }); shell.openPath(dir); });
 
+// Render an HTML document to PDF (for the family info sheet) and let the user save it.
+ipcMain.handle('file:savePdf', async (_e, html, name) => {
+  const { canceled, filePath } = await dialog.showSaveDialog(win, { title: 'Save PDF', defaultPath: name, filters: [{ name: 'PDF', extensions: ['pdf'] }] });
+  if (canceled || !filePath) return false;
+  const w = new BrowserWindow({ show: false, webPreferences: { javascript: false, sandbox: true } });
+  w.webContents.on('will-navigate', (e) => e.preventDefault());
+  try {
+    await w.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+    const pdf = await w.webContents.printToPDF({ pageSize: 'A4', printBackground: true, margins: { marginType: 'default' } });
+    await fsp.writeFile(filePath, pdf);
+    return filePath;
+  } finally { w.destroy(); }
+});
 ipcMain.handle('data:openFolder', async () => { await fsp.mkdir(dataDir(), { recursive: true }); shell.openPath(dataDir()); });
 
 // Only one copy of the app at a time (needed so an update can replace the running app cleanly).

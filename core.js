@@ -337,6 +337,8 @@
     const units = {};
     for (const f of parsed.funds) if (f.schemeCode && chosen.includes(f.isin) && f.closingUnits != null) units[String(f.schemeCode)] = f.closingUnits;
     state.settings.lastCas = { at: today, period: parsed.period || null, funds: stats.funds, units };
+    state.folios ||= {};
+    for (const f of parsed.funds) if (f.schemeCode && chosen.includes(f.isin) && f.folio) state.folios[String(f.schemeCode)] = f.folio;
     return stats;
   }
 
@@ -514,11 +516,12 @@
       const age = daysBetween(lc.at, today);
       if (age > 45) out.push({ level: 'warn', title: `Last CAS import was ${age} days ago`, detail: 'Import a fresh statement to confirm recent SIPs and catch anything missed.' });
       const asOf = lc.period?.to || lc.at, bad = [];
-      for (const [code, cu] of Object.entries(lc.units || {})) {
+      const checked = Object.entries(lc.units || {}).filter(([code]) => state.mfTx.some((t) => t.schemeCode === code)); // skip funds deleted since
+      for (const [code, cu] of checked) {
         const mine = unitsOn(state, code, asOf);
         if (Math.abs(mine - cu) > 0.01) bad.push({ code, mine, cas: cu, diff: mine - cu });
       }
-      out.push(bad.length
+      if (checked.length) out.push(bad.length
         ? { level: 'warn', title: `${bad.length} fund${bad.length > 1 ? 's don\'t' : ' doesn\'t'} match your last CAS`, detail: `Units in the app on ${asOf} differ from the statement. An entry was probably edited or added after the import.`, mismatches: bad }
         : { level: 'ok', title: 'Units match your last CAS', detail: `Checked against the statement up to ${asOf}.` });
     }
@@ -533,8 +536,112 @@
     return out;
   }
 
+  // ---------- all assets & liabilities ----------
+  // Asset valuation methods:
+  //  manual     : value typed by the user (with revaluation history)
+  //  deposit    : FD / bond / NSC / KVP — principal compounding at rate, n times a year, until maturity (payout: interest paid out, value stays at principal)
+  //  recurring  : PPF / EPF / RD / SSY / NPS-like — dated contributions growing at an annual rate, compounded yearly or monthly
+  //  appreciate : property / land — purchase price growing at an expected yearly rate, overridden by the latest revaluation
+  //  depreciate : vehicle / gadgets — purchase price falling at a yearly rate (reducing balance), floor at a % of cost
+  //  grams      : gold / silver — grams × live price per gram (with an optional premium or discount)
+  const yearsBetween = (a, b) => daysBetween(a, b) / 365;
+  function assetValue(a, today = todayISO(), prices = {}) {
+    const latestReval = (a.revals || []).filter((r) => r.date <= today).sort((x, y) => (x.date < y.date ? 1 : -1))[0];
+    switch (a.method) {
+      case 'deposit': {
+        if (!a.start || !a.principal) return { value: a.principal || 0, invested: a.principal || 0 };
+        const end = a.maturity && a.maturity < today ? a.maturity : today;
+        const t = Math.max(0, yearsBetween(a.start, end));
+        const n = a.compounding || 4, r = (a.rate || 0) / 100;
+        const grown = a.principal * Math.pow(1 + r / n, n * t);
+        const value = a.payout ? a.principal : grown;
+        const atMaturity = a.maturity ? (a.payout ? a.principal : a.principal * Math.pow(1 + r / n, n * Math.max(0, yearsBetween(a.start, a.maturity)))) : null;
+        return { value, invested: a.principal, interest: grown - a.principal, atMaturity, matured: !!(a.maturity && a.maturity <= today) };
+      }
+      case 'recurring': {
+        const r = (a.rate || 0) / 100, monthly = a.compounding === 12;
+        let value = 0, invested = 0;
+        // an opening balance plus a regular contribution plan (monthly or yearly) since that date
+        const contribs = [...(a.contribs || [])];
+        const okDate = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d);
+        if (a.opening && okDate(a.opening.date)) contribs.push({ date: a.opening.date, amount: a.opening.amount });
+        if (a.plan && a.plan.amount > 0 && okDate(a.plan.from)) {
+          const step = a.plan.every === 'year' ? 12 : 1;
+          const s0 = parseISO(a.plan.from), day = a.plan.day || s0.getDate();
+          const stopAt = [a.plan.until, a.maturity].filter(okDate).sort()[0];
+          for (let i = 0; i < 1200; i++) {
+            const y = s0.getFullYear(), m = s0.getMonth() + i * step;
+            const d = toISO(new Date(y, m, Math.min(day, daysInMonth(y, m))));
+            if (d > today || (stopAt && d > stopAt)) break;
+            contribs.push({ date: d, amount: a.plan.amount });
+          }
+        }
+        const asOf = a.maturity && okDate(a.maturity) && a.maturity < today ? a.maturity : today; // growth stops at maturity
+        for (const c of contribs) {
+          if (!okDate(c.date) || c.date > today || !(c.amount > 0)) continue;
+          const t = yearsBetween(c.date, asOf);
+          value += c.amount * (monthly ? Math.pow(1 + r / 12, 12 * t) : Math.pow(1 + r, t));
+          invested += c.amount;
+        }
+        if (latestReval && !contribs.some((c) => c.date > latestReval.date && c.date <= today)) value = latestReval.value; // a balance from the passbook wins until new money goes in
+        return { value, invested, interest: value - invested };
+      }
+      case 'appreciate': {
+        const base = latestReval ? latestReval : { date: a.date, value: a.cost };
+        const t = Math.max(0, yearsBetween(base.date || today, today));
+        const value = base.value * Math.pow(1 + (a.rate || 0) / 100, t);
+        return { value, invested: (a.cost || 0) + (a.extraCost || 0), estimated: !latestReval || t > 0.01 };
+      }
+      case 'depreciate': {
+        const t = Math.max(0, yearsBetween(a.date || today, today));
+        const floor = (a.cost || 0) * ((a.floorPct ?? 10) / 100);
+        const value = latestReval && latestReval.date > (a.date || '') ? latestReval.value * Math.pow(1 - (a.rate ?? 15) / 100, yearsBetween(latestReval.date, today)) : Math.max(floor, (a.cost || 0) * Math.pow(1 - (a.rate ?? 15) / 100, t));
+        return { value: Math.max(floor, value), invested: a.cost || 0, estimated: true };
+      }
+      case 'grams': {
+        const p = prices[a.metal || 'gold'];
+        const perGram = p ? p * (1 + (a.premiumPct || 0) / 100) : null;
+        const value = perGram ? (a.grams || 0) * perGram : latestReval ? latestReval.value : a.cost || 0;
+        return { value, invested: a.cost || 0, perGram, estimated: !perGram };
+      }
+      default: {
+        const v = latestReval ? latestReval.value : a.value ?? a.cost ?? 0;
+        return { value: v, invested: a.cost ?? v };
+      }
+    }
+  }
+
+  // Loans: standard reducing-balance EMI. Outstanding after k payments.
+  function emi(principal, ratePct, months) {
+    const r = ratePct / 1200;
+    return r ? (principal * r * Math.pow(1 + r, months)) / (Math.pow(1 + r, months) - 1) : principal / months;
+  }
+  function loanStatus(l, today = todayISO()) {
+    const months = l.months || 12, r = (l.rate || 0) / 1200;
+    const pay = l.emi || emi(l.principal, l.rate || 0, months);
+    const start = parseISO(l.start || today), now = parseISO(today);
+    let paid = (now.getFullYear() - start.getFullYear()) * 12 + (now.getMonth() - start.getMonth()) + (now.getDate() >= Math.min(start.getDate(), daysInMonth(now.getFullYear(), now.getMonth())) ? 1 : 0);
+    paid = Math.max(0, Math.min(months, paid));
+    let bal = l.principal, interestPaid = 0;
+    for (let i = 0; i < paid; i++) { const int = bal * r; interestPaid += int; bal = Math.max(0, bal + int - pay); }
+    if (l.prepaid) bal = Math.max(0, bal - l.prepaid);
+    const outstanding = l.override != null ? l.override : bal;
+    const next = paid < months ? toISO(new Date(start.getFullYear(), start.getMonth() + paid, Math.min(start.getDate(), daysInMonth(start.getFullYear(), start.getMonth() + paid)))) : null;
+    return { emi: pay, paid, left: months - paid, outstanding, interestPaid, next, done: outstanding <= 0.5 };
+  }
+
+  function netWorth(state, sum, today = todayISO()) {
+    const prices = state.cache.metal || {};
+    const items = (state.assets || []).map((a) => ({ a, ...assetValue(a, today, prices) }));
+    const loans = (state.loans || []).map((l) => ({ l, ...loanStatus(l, today) }));
+    const investments = sum.value;
+    const physical = items.reduce((x, i) => x + i.value, 0);
+    const debt = loans.reduce((x, l) => x + l.outstanding, 0);
+    return { investments, physical, assets: investments + physical, debt, net: investments + physical - debt, items, loans };
+  }
+
   function emptyState() {
-    return { version: 2, mfTx: [], sips: [], stocks: [], others: [], goals: [], snapshots: {}, journal: [], cache: { nav: {}, prices: {} }, settings: { theme: 'light', sipConfirmMigrated: true } };
+    return { version: 2, mfTx: [], sips: [], stocks: [], others: [], goals: [], snapshots: {}, journal: [], assets: [], loans: [], cache: { nav: {}, prices: {} }, settings: { theme: 'light', sipConfirmMigrated: true } };
   }
   function migrate(s) {
     const e = emptyState();
@@ -546,8 +653,8 @@
     }
     return {
       ...e, ...s, version: 2,
-      mfTx: s.mfTx || [], sips: s.sips || [], stocks: s.stocks || [], others: s.others || [], goals: s.goals || [], snapshots: s.snapshots || {}, journal: s.journal || [],
-      cache: { nav: s.cache?.nav || {}, prices: s.cache?.prices || {} },
+      mfTx: s.mfTx || [], sips: s.sips || [], stocks: s.stocks || [], others: s.others || [], goals: s.goals || [], snapshots: s.snapshots || {}, journal: s.journal || [], assets: s.assets || [], loans: s.loans || [],
+      cache: { nav: s.cache?.nav || {}, prices: s.cache?.prices || {}, metal: s.cache?.metal || null },
       settings: { ...e.settings, ...(s.settings || {}) },
     };
   }
@@ -556,7 +663,7 @@
     toISO, parseISO, todayISO, addDays, addYears, daysBetween, uid, round,
     navOnOrAfter, navOnOrBefore, sipDueDates, nextSipDate, pendingSipTransactions,
     xirr, cagr, drawdown, fifo, bucketOf, mfHoldings, stockHoldings, otherHoldings, summary,
-    mfSeries, benchmarkCompare, fyRange, applyCas, fundHouse, workingDaysBetween, unitsOn, dataHealth, CLASSES, classOf, mixNow, steer, monthsToTarget, realisedAll, monthReview, monthEnd, assetValues, annuity, goalStatus, linkedShare, emergencyCover, sipFutureValue, emptyState, migrate,
+    mfSeries, benchmarkCompare, fyRange, applyCas, fundHouse, assetValue, emi, loanStatus, netWorth, workingDaysBetween, unitsOn, dataHealth, CLASSES, classOf, mixNow, steer, monthsToTarget, realisedAll, monthReview, monthEnd, assetValues, annuity, goalStatus, linkedShare, emergencyCover, sipFutureValue, emptyState, migrate,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = Core;
   else root.Core = Core;
