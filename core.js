@@ -334,7 +334,9 @@
         sip.skipped = [...skipped];
       }
     }
-    state.settings.lastCas = { at: today, period: parsed.period || null, funds: stats.funds };
+    const units = {};
+    for (const f of parsed.funds) if (f.schemeCode && chosen.includes(f.isin) && f.closingUnits != null) units[String(f.schemeCode)] = f.closingUnits;
+    state.settings.lastCas = { at: today, period: parsed.period || null, funds: stats.funds, units };
     return stats;
   }
 
@@ -486,6 +488,51 @@
     return null;
   }
 
+  // ---------- data health ----------
+  function workingDaysBetween(a, b) {
+    let n = 0;
+    for (let d = addDays(a, 1); d <= b; d = addDays(d, 1)) { const w = parseISO(d).getDay(); if (w !== 0 && w !== 6) n++; }
+    return n;
+  }
+  function unitsOn(state, code, date) {
+    return state.mfTx.filter((t) => t.schemeCode === code && t.date <= date).reduce((u, t) => u + (t.type === 'sell' ? -t.units : t.units), 0);
+  }
+  // Each check: { level: 'ok' | 'warn' | 'info', title, detail }
+  function dataHealth(state, today = todayISO(), now = Date.now()) {
+    const out = [];
+    const codes = [...new Set(state.mfTx.map((t) => t.schemeCode))].filter((c) => unitsOn(state, c, today) > 0.001);
+    const stale = codes.filter((c) => { const n = state.cache.nav[c]; return !n || !n.date || workingDaysBetween(n.date, today) > 3; });
+    if (codes.length) out.push(stale.length
+      ? { level: 'warn', title: `${stale.length} fund price${stale.length > 1 ? 's are' : ' is'} more than 3 working days old`, detail: 'Values use the last saved NAV. Press Update prices when you are online.', codes: stale }
+      : { level: 'ok', title: 'Fund prices are current', detail: `Latest NAVs from AMFI, up to ${state.cache.nav[codes[0]]?.date || ''}.` });
+    const syms = state.stocks.map((x) => x.symbol);
+    const oldStocks = syms.filter((x) => { const p = state.cache.prices[x]; return !p || now - p.fetchedAt > 4 * 86400000; });
+    if (syms.length && oldStocks.length) out.push({ level: 'warn', title: `${oldStocks.length} stock price${oldStocks.length > 1 ? 's' : ''} not updated in 4+ days`, detail: oldStocks.join(', ') });
+    const lc = state.settings.lastCas;
+    if (!lc) { if (codes.length) out.push({ level: 'info', title: 'No CAS imported yet', detail: 'Import your CAMS/KFintech statement once and Money Hub can check its units against the real record.' }); }
+    else {
+      const age = daysBetween(lc.at, today);
+      if (age > 45) out.push({ level: 'warn', title: `Last CAS import was ${age} days ago`, detail: 'Import a fresh statement to confirm recent SIPs and catch anything missed.' });
+      const asOf = lc.period?.to || lc.at, bad = [];
+      for (const [code, cu] of Object.entries(lc.units || {})) {
+        const mine = unitsOn(state, code, asOf);
+        if (Math.abs(mine - cu) > 0.01) bad.push({ code, mine, cas: cu, diff: mine - cu });
+      }
+      out.push(bad.length
+        ? { level: 'warn', title: `${bad.length} fund${bad.length > 1 ? 's don\'t' : ' doesn\'t'} match your last CAS`, detail: `Units in the app on ${asOf} differ from the statement. An entry was probably edited or added after the import.`, mismatches: bad }
+        : { level: 'ok', title: 'Units match your last CAS', detail: `Checked against the statement up to ${asOf}.` });
+    }
+    const unconf = state.mfTx.filter((t) => t.source === 'sip' && !t.confirmed && daysBetween(t.date, today) > 5).length;
+    if (unconf) out.push({ level: 'warn', title: `${unconf} SIP instalment${unconf > 1 ? 's' : ''} not confirmed`, detail: 'Added automatically. Import a CAS or tick them on the SIPs page once you have seen the debits.' });
+    const manual = state.others.filter((o) => o.kind !== 'fd' && (!o.updatedAt || daysBetween(o.updatedAt, today) > 30));
+    if (manual.length) out.push({ level: 'warn', title: `${manual.length} value${manual.length > 1 ? 's' : ''} you enter by hand ${manual.length > 1 ? 'are' : 'is'} over a month old`, detail: manual.map((o) => o.name).join(', ') });
+    const lb = state.settings.lastBackup;
+    out.push(!lb || daysBetween(lb, today) > 14
+      ? { level: 'warn', title: lb ? `Last backup ${daysBetween(lb, today)} days ago` : 'No backup yet', detail: 'Turn on automatic backups in Settings.' }
+      : { level: 'ok', title: 'Backed up', detail: `Latest copy from ${lb}.` });
+    return out;
+  }
+
   function emptyState() {
     return { version: 2, mfTx: [], sips: [], stocks: [], others: [], goals: [], snapshots: {}, journal: [], cache: { nav: {}, prices: {} }, settings: { theme: 'light', sipConfirmMigrated: true } };
   }
@@ -509,7 +556,7 @@
     toISO, parseISO, todayISO, addDays, addYears, daysBetween, uid, round,
     navOnOrAfter, navOnOrBefore, sipDueDates, nextSipDate, pendingSipTransactions,
     xirr, cagr, drawdown, fifo, bucketOf, mfHoldings, stockHoldings, otherHoldings, summary,
-    mfSeries, benchmarkCompare, fyRange, applyCas, fundHouse, CLASSES, classOf, mixNow, steer, monthsToTarget, realisedAll, monthReview, monthEnd, assetValues, annuity, goalStatus, linkedShare, emergencyCover, sipFutureValue, emptyState, migrate,
+    mfSeries, benchmarkCompare, fyRange, applyCas, fundHouse, workingDaysBetween, unitsOn, dataHealth, CLASSES, classOf, mixNow, steer, monthsToTarget, realisedAll, monthReview, monthEnd, assetValues, annuity, goalStatus, linkedShare, emergencyCover, sipFutureValue, emptyState, migrate,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = Core;
   else root.Core = Core;

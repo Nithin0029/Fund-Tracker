@@ -314,6 +314,9 @@ function render() {
   const counts = { goals: (state.goals || []).length, funds: Core.mfHoldings(state, hist).length, sips: state.sips.filter((s) => !s.endDate).length, stocks: state.stocks.length, others: state.others.length };
   $('#nav').innerHTML = NAV.map(([k, label]) => `<button data-view="${k}" class="${k === view ? 'active' : ''}">${icon(k)}${label}${counts[k] ? `<span class="count">${counts[k]}</span>` : ''}</button>`).join('');
   $$('#nav button').forEach((b) => (b.onclick = () => { view = b.dataset.view; render(); $('#main').scrollTop = 0; }));
+  const hcs = Core.dataHealth(state).filter((x) => x.level === 'warn').length;
+  const hs = document.getElementById('healthLine');
+  if (hs) { hs.className = 'side-btn health-line ' + (hcs ? 'warn' : 'ok'); hs.innerHTML = `<span class="dot"></span>${hcs ? hcs + ' data check' + (hcs > 1 ? 's' : '') + ' to review' : 'Data checks pass'}`; hs.onclick = () => { view = 'review'; render(); }; }
   const lr = state.settings.lastRefresh;
   $('#lastRefresh').textContent = lr ? 'Updated ' + new Date(lr).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : 'Not updated yet';
   lastSum = Core.summary(state, hist);
@@ -437,6 +440,7 @@ const VIEWS = {
     const watch = an.checks.filter((c) => c.level === 'watch').length; if (watch) todo.push(`${watch} item${watch > 1 ? 's' : ''} flagged in the <button class="link" data-go="analyzer">Analyzer</button>.`);
     (state.journal || []).filter((e) => e.revisit && e.revisit <= today).forEach((e) => todo.push(`Look back on your note from ${fmtDate(e.date, false)}: "${esc(e.text.slice(0, 90))}${e.text.length > 90 ? '…' : ''}" <button class="link" data-go="plan">Journal</button>`));
     if (state.settings.targetMix) { const nowM = Core.mixNow(state, lastSum, state.settings.mixSkipEmergency !== false); const putM = Core.steer(nowM, state.settings.targetMix, lastSum.monthlySip || 0); const top = Object.entries(putM).filter(([, v]) => v >= 100).sort((a, b) => b[1] - a[1]); if (top.length && lastSum.monthlySip) todo.push(`To move toward your target mix, this month's ${inr(lastSum.monthlySip)} would best go to: ${top.map(([k, v]) => `${esc(k)} ${inr(Math.round(v / 100) * 100)}`).join(', ')}. <button class="link" data-go="plan">Plan</button>`); }
+    if (state.settings.autoBackup === false || !state.settings.lastBackup || Core.daysBetween(state.settings.lastBackup, today) > 14) todo.push(`Your last backup was ${state.settings.lastBackup ? fmtDate(state.settings.lastBackup, false) : 'never'}. <button class="link" data-go="settings">Turn on automatic backups</button>, ideally to a OneDrive or Google Drive folder.`);
     if (!(state.goals || []).some((g) => g.kind === 'emergency')) todo.push(`Set up an emergency fund goal. <button class="link" data-go="goals">Goals</button>`);
     // fall-mode: units bought cheaper
     const dd = bench?.hist ? Core.drawdown(bench.hist) : null;
@@ -470,6 +474,9 @@ const VIEWS = {
           return `<tr class="click" data-fund="${f.code}"><td>${esc(short(state.cache.nav[f.code]?.name || f.code))}</td><td class="${cls(f.ret)}">${pct(f.ret, 1)}</td><td class="muted">${pct(ir, 1)}${b ? ` <span class="small">${esc(b.label)}</span>` : ''}</td><td>${f.bought ? inr(f.bought) : '—'}</td></tr>`; }).join('')}
         </tbody></table>` : '<div class="muted">No funds yet.</div>'}</div>
     </div>
+    ${(() => { const hc = Core.dataHealth(state); const bad = hc.filter((x) => x.level !== 'ok').length; return `<div class="panel" style="margin-top:16px"><div class="panel-head"><h2>Can you trust these numbers?</h2><span class="note">${bad ? bad + ' thing' + (bad > 1 ? 's' : '') + ' to check' : 'All checks pass'}</span></div>
+      <div class="health">${hc.map((x) => `<div class="hc ${x.level}"><span class="dot"></span><div><div class="t">${esc(x.title)}</div><div class="small muted">${esc(x.detail)}</div>
+        ${x.mismatches ? `<table class="mini" style="margin-top:6px"><thead><tr><th>Fund</th><th>In app</th><th>In CAS</th><th>Difference</th></tr></thead><tbody>${x.mismatches.map((m) => `<tr class="click" data-fund="${m.code}"><td>${esc(short(state.cache.nav[m.code]?.name || m.code))}</td><td>${units3(m.mine)}</td><td>${units3(m.cas)}</td><td class="neg">${priv() ? '••••' : (m.diff > 0 ? '+' : '') + m.diff.toFixed(3)}</td></tr>`).join('')}</tbody></table>` : ''}</div></div>`).join('')}</div></div>`; })()}
     <div class="row half" style="margin-top:16px">
       <div class="panel"><div class="panel-head"><h2>Goals</h2><button class="link" data-go="goals">Open</button></div>
         ${(state.goals || []).length ? (state.goals || []).map((g) => { const st = Core.goalStatus(g, state, lastSum); return `<div class="hbar"><span>${esc(g.name)}</span><div class="track"><i class="${st.status === 'behind' ? 'neg' : 'pos'}" style="width:${(st.progress * 100).toFixed(1)}%"></i></div><span class="p">${Math.round(st.progress * 100)}%</span></div>`; }).join('') : '<div class="muted">No goals yet. <button class="link" data-go="goals">Add one</button></div>'}
@@ -651,7 +658,13 @@ const VIEWS = {
   settings() {
     return `
     <div class="head"><div><h1>Settings</h1></div></div>
-    <div class="panel" style="max-width:720px"><div class="panel-head"><h2>Backup</h2></div>
+    <div class="panel" style="max-width:720px"><div class="panel-head"><h2>Automatic backups</h2><span class="note">${state.settings.autoBackup === false ? 'Off' : 'Daily, keeps the last 30'}</span></div>
+      <p class="muted" style="margin-top:0">Money Hub saves a copy of everything once a day. Pick a folder inside OneDrive or Google Drive and the copies also live off this laptop, so a dead laptop doesn't take your history with it.</p>
+      <div class="kv" style="margin-bottom:12px"><div class="k">Folder</div><div class="v small" id="bkDir" style="word-break:break-all;text-align:right">…</div><div class="k">Last backup</div><div class="v" id="bkLast">${state.settings.lastBackup ? fmtDate(state.settings.lastBackup) : 'Not yet'}</div></div>
+      <div class="actions" style="flex-wrap:wrap"><button class="btn primary" data-act="bk-now">Back up now</button><button class="btn" data-act="bk-dir">Change folder</button><button class="btn" data-act="bk-open">Open folder</button>
+        <label class="check-row" style="padding:0 0 0 6px"><input type="checkbox" id="bkOn" ${state.settings.autoBackup === false ? '' : 'checked'}/> Back up automatically</label></div>
+      <div id="bkList" style="margin-top:14px"></div></div>
+    <div class="panel" style="max-width:720px"><div class="panel-head"><h2>Manual backup</h2></div>
       <p class="muted" style="margin-top:0">Your data lives only on this laptop. Export a backup now and then to Google Drive or a pen drive.</p>
       <div class="actions"><button class="btn primary" data-act="export">Export backup</button><button class="btn" data-act="import">Import backup</button><button class="btn" data-act="open-folder">Open data folder</button></div></div>
     <div class="panel" style="max-width:720px"><div class="panel-head"><h2>Updates</h2><span class="note" id="verNote"></span></div>
@@ -678,6 +691,8 @@ const AFTER = {
   review(main) { const sel = $('#monthSel', main); if (sel) sel.onchange = () => { ui.month = sel.value; render(); }; },
   settings(main) {
     window.api.updateState().then(paintUpdate);
+    paintBackups(main);
+    const bo = $('#bkOn', main); bo.onchange = () => { state.settings.autoBackup = bo.checked; save(); if (bo.checked) autoBackup(true).then(() => paintBackups(main)); render(); };
     const n = $('#setNotify', main), l = $('#setLogin', main);
     n.onchange = () => { state.settings.notify = n.checked; save(); if (n.checked) checkReminders(true); };
     window.api.updateState().then((u) => { if (u && u.packaged === false) l.closest('label').classList.add('hidden'); });
@@ -772,11 +787,23 @@ async function act(a, d) {
     case 'del-note':
       if (!(await confirmBox('Delete this note?', 'Delete', true))) return;
       state.journal = state.journal.filter((e) => e.id !== d.id); save(); return render();
+    case 'bk-now': { await autoBackup(true); toast('Backed up'); return render(); }
+    case 'bk-dir': { const dir = await window.api.backupChooseDir(); if (!dir) return; state.settings.backupDir = dir; save(); await autoBackup(true); toast('Backups will go to the new folder'); return render(); }
+    case 'bk-open': return window.api.backupOpenDir(state.settings.backupDir);
+    case 'bk-restore': {
+      const data = await window.api.backupRead(d.path).catch(() => null);
+      if (!data) return toast("That backup couldn't be read", true);
+      const n = (data.mfTx || []).length;
+      if (!(await confirmBox(`Restore the backup from ${fmtDate(d.day)}? It has ${n} fund entries. Everything now in the app is replaced, but today's state is backed up first so you can undo.`, 'Restore', true))) return;
+      await autoBackup(true);
+      state = Core.migrate(data); save(); await loadCachedHistories(); render(); toast('Backup restored'); return refreshAll({ quiet: true });
+    }
     case 'export-tx': return exportTransactions();
     case 'export-gains': return exportGains();
     case 'force-refresh': return refreshAll({ force: true });
     case 'reset':
       if (!(await confirmBox('Delete all data? Export a backup first if you might want it back.', 'Delete everything', true))) return;
+      await autoBackup(true);
       state = Core.migrate({ settings: state.settings }); save(); return render();
   }
 }
@@ -1257,6 +1284,7 @@ function casPreview(file, parsed) {
       busy(e.target, true, 'Importing…');
       const codes = funds.filter((f) => chosen.has(f.isin) && f.schemeCode).map((f) => String(f.schemeCode));
       await pool(codes, 5, (c) => ensureHist(c).catch(() => null));
+      await autoBackup(true); // safety copy before the statement replaces entries
       const stats = Core.applyCas(state, parsed, [...chosen]);
       const added = Core.pendingSipTransactions(state, hist);
       state.mfTx.push(...added);
@@ -1265,6 +1293,25 @@ function casPreview(file, parsed) {
     };
   }, true);
   draw();
+}
+
+// ---------- automatic backups ----------
+async function autoBackup(force = false) {
+  if (!force && state.settings.autoBackup === false) return;
+  const today = Core.todayISO();
+  if (!force && state.settings.lastBackup === today) return;
+  if (!state.mfTx.length && !state.stocks.length && !state.others.length && !(state.goals || []).length) return;
+  try {
+    await window.api.backupRun(state, state.settings.backupDir || null, 30);
+    state.settings.lastBackup = today; save();
+  } catch (e) { if (force) toast("Couldn't back up: " + (e.message || 'folder not available'), true); }
+}
+async function paintBackups(main) {
+  const dirEl = $('#bkDir', main); if (!dirEl) return;
+  dirEl.textContent = state.settings.backupDir || (await window.api.backupDefaultDir()) + ' (default)';
+  const list = await window.api.backupList(state.settings.backupDir || null);
+  $('#bkList', main).innerHTML = list.length ? `<div class="small muted" style="margin-bottom:6px">${list.length} backup${list.length > 1 ? 's' : ''} in this folder</div>` + list.slice(0, 6).map((b) => `<div class="hbar" style="grid-template-columns:1fr auto auto"><span>${fmtDate(b.day)}</span><span class="small muted">${(b.bytes / 1024).toFixed(0)} KB</span><button class="btn" data-act="bk-restore" data-path="${esc(b.path)}" data-day="${b.day}">Restore</button></div>`).join('') : '<div class="small muted">No backups in this folder yet.</div>';
+  bind($('#bkList', main));
 }
 
 // ---------- exports ----------
@@ -1320,6 +1367,7 @@ function takeSnapshot() {
 }
 function checkReminders() {
   takeSnapshot();
+  autoBackup();
   if (state.settings.notify === false) return;
   const today = Core.todayISO();
   if (today.slice(8) <= '05') { const d = new Date(); const pm = new Date(d.getFullYear(), d.getMonth() - 1, 1); const ym = `${pm.getFullYear()}-${String(pm.getMonth() + 1).padStart(2, '0')}`;
@@ -1387,6 +1435,7 @@ function paintUpdate(u) {
 }
 async function installUpdate() {
   if (!(await confirmBox(`Restart Money Hub to install version ${upd?.version}? It takes a few seconds and your data stays as it is.`, 'Restart now'))) return;
+  await autoBackup(true);
   await window.api.save(state);
   window.api.installUpdate();
 }

@@ -94,3 +94,18 @@ console.log('all tests passed');
   assert(!C.migrate(JSON.parse(JSON.stringify(fresh))).mfTx[0].confirmed);
   console.log('review fixes verified');
 }
+{
+  assert.equal(C.workingDaysBetween('2026-12-04', '2026-12-07'), 1); // Fri -> Mon
+  const h = C.emptyState();
+  h.mfTx.push({ schemeCode: '1', type: 'buy', date: '2026-10-05', amount: 1000, units: 10, source: 'cas' }, { schemeCode: '1', type: 'buy', date: '2026-11-05', amount: 1000, units: 9, source: 'cas' });
+  h.cache.nav['1'] = { nav: 100, date: '2026-12-08' };
+  h.settings.lastCas = { at: '2026-12-01', period: { to: '2026-11-30' }, units: { '1': 19 } };
+  h.settings.lastBackup = '2026-12-09';
+  let r = C.dataHealth(h, '2026-12-09');
+  assert(r.every((x) => x.level === 'ok'), JSON.stringify(r));
+  h.mfTx[1].units = 9.5; h.cache.nav['1'].date = '2026-12-01';
+  r = C.dataHealth(h, '2026-12-09');
+  assert(r.find((x) => x.mismatches)?.mismatches[0].diff.toFixed(1) === '0.5');
+  assert(r.some((x) => /more than 3 working days/.test(x.title)));
+  console.log('health tests passed');
+}

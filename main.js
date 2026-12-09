@@ -219,6 +219,38 @@ ipcMain.handle('file:saveText', async (_e, name, content, ext = 'csv') => {
   await fsp.writeFile(filePath, '\ufeff' + content, 'utf8'); // BOM so Excel reads ₹ and Indian names correctly
   return filePath;
 });
+// ---------- automatic backups ----------
+const BACKUP_RE = /^money-hub-(\d{4}-\d{2}-\d{2})\.json$/;
+const defaultBackupDir = () => path.join(app.getPath('documents'), 'Money Hub Backups');
+ipcMain.handle('backup:defaultDir', () => defaultBackupDir());
+ipcMain.handle('backup:chooseDir', async () => {
+  const { canceled, filePaths } = await dialog.showOpenDialog(win, { title: 'Choose a folder for backups (a OneDrive or Google Drive folder keeps a copy off this laptop)', properties: ['openDirectory', 'createDirectory'] });
+  return canceled || !filePaths.length ? null : filePaths[0];
+});
+ipcMain.handle('backup:run', async (_e, data, dir, keep = 30) => {
+  dir = dir || defaultBackupDir();
+  await fsp.mkdir(dir, { recursive: true });
+  const day = new Date().toISOString().slice(0, 10);
+  const file = path.join(dir, `money-hub-${day}.json`);
+  await fsp.writeFile(file, JSON.stringify(data), 'utf8');
+  // keep the newest `keep` daily backups; only ever touches files this app created
+  const mine = (await fsp.readdir(dir)).filter((f) => BACKUP_RE.test(f)).sort().reverse();
+  for (const old of mine.slice(keep)) await fsp.unlink(path.join(dir, old)).catch(() => {});
+  return { file, day, count: Math.min(mine.length, keep) };
+});
+ipcMain.handle('backup:list', async (_e, dir) => {
+  dir = dir || defaultBackupDir();
+  try {
+    const names = (await fsp.readdir(dir)).filter((f) => BACKUP_RE.test(f)).sort().reverse();
+    return await Promise.all(names.map(async (n) => ({ name: n, day: n.match(BACKUP_RE)[1], path: path.join(dir, n), bytes: (await fsp.stat(path.join(dir, n))).size })));
+  } catch { return []; }
+});
+ipcMain.handle('backup:read', async (_e, file) => {
+  if (!BACKUP_RE.test(path.basename(file))) throw new Error('Not a Money Hub backup');
+  return JSON.parse(await fsp.readFile(file, 'utf8'));
+});
+ipcMain.handle('backup:openDir', async (_e, dir) => { dir = dir || defaultBackupDir(); await fsp.mkdir(dir, { recursive: true }); shell.openPath(dir); });
+
 ipcMain.handle('data:openFolder', async () => { await fsp.mkdir(dataDir(), { recursive: true }); shell.openPath(dataDir()); });
 
 // Only one copy of the app at a time (needed so an update can replace the running app cleanly).

@@ -395,3 +395,13 @@ ol.todo li { padding-left: 4px; }
 .je-text { white-space: pre-wrap; color: var(--ink-2); }
 .form textarea { background: var(--surface); border: 1px solid var(--line-strong); border-radius: 7px; padding: 8px 10px; color: var(--ink); font: inherit; resize: vertical; }
 .form textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+
+.health { display: grid; gap: 0; }
+.hc { display: grid; grid-template-columns: 12px 1fr; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+.hc:first-child { border-top: 0; padding-top: 0; }
+.hc .dot, .health-line .dot { width: 9px; height: 9px; border-radius: 50%; margin-top: 6px; background: var(--muted); }
+.hc.ok .dot, .health-line.ok .dot { background: var(--pos); }
+.hc.warn .dot, .health-line.warn .dot { background: var(--warn); }
+.hc .t { font-weight: 500; }
+.health-line .dot { margin: 0 3px; flex-shrink: 0; }
+.health-line { font-size: 13px; }

@@ -19,5 +19,11 @@ contextBridge.exposeInMainWorld('api', {
   casPick: () => ipcRenderer.invoke('cas:pick'),
   casParse: (file, password) => ipcRenderer.invoke('cas:parse', file, password),
   saveText: (name, content, ext) => ipcRenderer.invoke('file:saveText', name, content, ext),
+  backupDefaultDir: () => ipcRenderer.invoke('backup:defaultDir'),
+  backupChooseDir: () => ipcRenderer.invoke('backup:chooseDir'),
+  backupRun: (data, dir, keep) => ipcRenderer.invoke('backup:run', data, dir, keep),
+  backupList: (dir) => ipcRenderer.invoke('backup:list', dir),
+  backupRead: (file) => ipcRenderer.invoke('backup:read', file),
+  backupOpenDir: (dir) => ipcRenderer.invoke('backup:openDir', dir),
   openDataFolder: () => ipcRenderer.invoke('data:openFolder'),
 });
