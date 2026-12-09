@@ -184,3 +184,23 @@ console.log('all tests passed');
   assert(new Set(ev.map((e) => e.key)).size === ev.length, 'unique keys');
   console.log('calendar fixes verified');
 }
+{
+  const rules = [{ id: 'r', text: 'Keep SIPs, add 2000', trigger: { type: 'nifty-fall', pct: 20 } }];
+  assert.equal(C.evaluateRules(rules, { niftyDD: -0.1 }).length, 0);
+  assert.equal(C.evaluateRules(rules, { niftyDD: -0.22 }).length, 1);
+  assert.equal(C.evaluateRules(rules, { niftyDD: -0.25 }).length, 0, 'fires once per episode');
+  C.evaluateRules(rules, { niftyDD: -0.15 }); assert(rules[0].active, 'stays active until it eases below half');
+  C.evaluateRules(rules, { niftyDD: -0.05 }); assert(!rules[0].active);
+  assert.equal(C.evaluateRules(rules, { niftyDD: -0.21 }).length, 1, 're-armed');
+  const w = C.emptyState(); w.assets.push({ type: 'Car', method: 'depreciate', cost: 500000, rate: 15, date: '2026-01-01' }, { type: 'Land / plot', method: 'appreciate', cost: 100000, rate: 0, date: '2026-01-01' }, { type: 'Bank account / cash', method: 'manual', value: 100000 });
+  const mix = C.wealthMix(w, C.summary(w, {}, '2026-06-01'), '2026-06-01');
+  assert.equal(mix.find((x) => x.name === 'Real estate').share, 0.5); // car excluded
+  console.log('rules & mix tests passed');
+}
+{
+  // adding money with a flat market is not a fall
+  const ix = C.flowIndex([{ date: 'a', value: 130, invested: 100 }, { date: 'b', value: 230, invested: 200 }, { date: 'c', value: 207, invested: 200 }]);
+  assert(Math.abs(ix[1][1] - 100) < 1e-9, 'flat after new money');
+  assert(Math.abs(ix[2][1] - 90) < 1e-9, '10% real fall');
+  console.log('flow index tests passed');
+}

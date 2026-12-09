@@ -417,3 +417,12 @@ ol.todo li { padding-left: 4px; }
 .cal-dot { width: 8px; height: 8px; border-radius: 50%; }
 .cal-amt { font-weight: 500; }
 ul.facts { margin: 0; padding-left: 18px; display: grid; gap: 8px; color: var(--ink-2); }
+
+.rules { display: grid; gap: 10px; }
+.rule { border: 1px solid var(--line); border-radius: 9px; padding: 12px 14px; display: grid; gap: 4px; position: relative; }
+.rule.on { border-color: var(--neg); background: var(--chip-exit); }
+.rule .r-when { font-size: 12.5px; color: var(--muted); font-weight: 500; }
+.rule .r-do { font-family: "Serif", Georgia, serif; font-size: 17px; }
+.rule .row-actions { position: absolute; top: 8px; right: 8px; }
+.rule-banner { display: flex; justify-content: space-between; align-items: center; gap: 16px; border: 1px solid var(--neg); background: var(--chip-exit); color: var(--chip-exit-ink); border-radius: 10px; padding: 12px 16px; margin-bottom: 14px; }
+.rule-banner .rb-text { font-family: "Serif", Georgia, serif; font-size: 18px; margin-top: 2px; }

@@ -209,6 +209,7 @@ async function refreshAll({ quiet = false, force = false } = {}) {
   await loadBenchmark().catch(() => {}); tick();
   if ((state.assets || []).some((a) => a.method === 'grams')) await fetchMetals().catch(() => {});
   state.settings.lastRefresh = Date.now();
+  try { runRules(); } catch { /* needs data */ }
   save(); progress(null);
   refreshing = false; btn.classList.remove('spin');
   render();
@@ -222,7 +223,16 @@ async function fetchStock(symbol) {
   const res = await window.api.getJSON(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=1d&interval=1d`);
   const meta = res?.chart?.result?.[0]?.meta;
   if (!meta || meta.regularMarketPrice == null) throw new Error('not found');
-  state.cache.prices[symbol] = { price: meta.regularMarketPrice, prevClose: meta.previousClose ?? meta.chartPreviousClose ?? null, name: meta.longName || meta.shortName || symbol, fetchedAt: Date.now() };
+  let fx = 1;
+  if (meta.currency && meta.currency !== 'INR') {
+    // foreign listing: convert to rupees at today's rate
+    const f = await window.api.getJSON(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(meta.currency + 'INR=X')}?range=1d&interval=1d`);
+    fx = f?.chart?.result?.[0]?.meta?.regularMarketPrice;
+    if (!fx) throw new Error('no exchange rate');
+    state.cache.fx ||= {}; state.cache.fx[meta.currency] = fx;
+  }
+  const prev = meta.previousClose ?? meta.chartPreviousClose ?? null;
+  state.cache.prices[symbol] = { price: meta.regularMarketPrice * fx, prevClose: prev != null ? prev * fx : null, local: meta.regularMarketPrice, currency: meta.currency || 'INR', fx, name: meta.longName || meta.shortName || symbol, fetchedAt: Date.now() };
 }
 
 // Gold/silver in INR per gram: international futures price × USD/INR ÷ 31.1035 g per troy ounce, plus India's import duty.
@@ -400,7 +410,9 @@ const VIEWS = {
     const ranked = an.ranked;
     const perfRow = (r) => `<div class="perf" data-fund="${r.schemeCode}"><span>${esc(r.name)}</span><span class="${cls(r.gainPct)}">${pct(r.gainPct, 1)}</span></div>`;
     const lanes = [['keep', 'KEEP'], ['review', 'REVIEW'], ['exit', 'EXIT?']];
+    const activeRules = (state.rules || []).filter((r) => !r.paused && (r.active || r.trigger?.type === 'none'));
     return `
+    ${activeRules.map((r) => `<div class="rule-banner"><div><div class="small">Your rule, written ${fmtDate(r.created, false)}${r.status?.now ? ' · ' + esc(r.status.now) : ''}</div><div class="rb-text">"${esc(r.text)}"</div></div><button class="btn" data-go="plan">Open</button></div>`).join('')}
     <div class="dash">
       <div class="dash-head">
         <div><h1>Portfolio</h1>
@@ -471,6 +483,7 @@ const VIEWS = {
         ${snaps.length > 1 ? `<div class="chart" id="nwChart"></div>` : '<div class="muted">The chart starts after your second month. Open the app at least once a month and it fills in by itself.</div>'}
         ${maturing.length ? `<div class="panel-head" style="margin-top:16px"><h2>Maturing in the next 12 months</h2></div>${maturing.map((i) => `<div class="hbar" style="grid-template-columns:1fr auto auto"><span>${esc(i.a.name)}</span><span class="small muted">${fmtDate(i.a.maturity)}</span><span>${inr(i.atMaturity)}</span></div>`).join('')}` : ''}</div>
     </div>
+    ${(() => { const wm = Core.wealthMix(state, s).filter((x) => x.value > 0); if (!wm.length) return ''; return `<div class="panel" style="margin-top:16px"><div class="panel-head"><h2>Across everything you own</h2><span class="note">by asset class; vehicles, gadgets, insurance and money lent left out</span></div>${allocation(wm)}</div>`; })()}
     ${(() => { const lq = Core.liquidity(state, s); const tot = lq.reduce((a, x) => a + x.value, 0); if (!tot) return ''; const exp = state.settings.monthlyExpense; const quick = lq[0].value + lq[1].value;
       return `<div class="panel" style="margin-top:16px"><div class="panel-head"><h2>How quickly could you get to it?</h2>${exp && !priv() ? `<span class="note">Within a week: about ${(quick / exp).toFixed(1)} months of expenses</span>` : ''}</div>
       ${lq.map((x, i) => `<div class="hbar"><span>${x.name}</span><div class="track"><i style="width:${(x.value / tot) * 100}%;background:${SEG[i]}"></i></div><span class="p">${inr(x.value)}</span></div>`).join('')}
@@ -563,7 +576,14 @@ const VIEWS = {
           <div class="je-text">${esc(e.text)}</div>
           ${e.revisit ? `<div class="small ${e.revisit <= today ? 'neg' : 'muted'}">${e.revisit <= today ? 'Time to look back: was this the right call?' : 'Look back on ' + fmtDate(e.revisit)}</div>` : ''}
         </div>`).join('') || '<div class="muted">Before you start, stop, switch or sell, write one line on why. Six months later, Money Hub reminds you to check whether it was a good call. It\'s the fastest way to get better at investing.</div>'}</div></div>
-    </div>`;
+    </div>
+    <div class="panel" style="margin-top:16px"><div class="panel-head"><h2>My rules</h2><button class="btn primary" data-act="add-rule">${icon('plus')}Write a rule</button></div>
+      ${(state.rules || []).length ? `<div class="rules">${state.rules.map((r) => `<div class="rule ${r.active ? 'on' : ''}">
+        <div class="r-when">${esc(triggerText(r.trigger))}${r.active ? ' <span class="chip exit" style="cursor:default">Applies now</span>' : ''}</div>
+        <div class="r-do">${esc(r.text)}</div>
+        <div class="small muted">${r.status?.now ? esc(r.status.now) + ' · ' : ''}written ${fmtDate(r.created, false)}${r.paused ? ' · paused' : ''}</div>
+        <div class="row-actions"><button class="icon-btn" data-act="pause-rule" data-id="${r.id}" title="${r.paused ? 'Resume' : 'Pause'}">${icon(r.paused ? 'play' : 'pause')}</button><button class="icon-btn" data-act="edit-rule" data-id="${r.id}">${icon('edit')}</button><button class="icon-btn" data-act="del-rule" data-id="${r.id}">${icon('trash')}</button></div></div>`).join('')}</div>`
+      : '<div class="muted">The hardest time to decide is in the middle of a crash. Write it down now, for example: "If the Nifty falls 20%, I keep every SIP running and add ₹2,000 to the large cap fund." When it happens, this is what you\'ll see.</div>'}</div>`;
   },
 
   review() {
@@ -703,11 +723,11 @@ const VIEWS = {
   stocks() {
     const hs = lastSum.st;
     return `
-    <div class="head"><div><h1>Stocks</h1><div class="sub">NSE and BSE prices, delayed about 15 minutes</div></div>
+    <div class="head"><div><h1>Stocks</h1><div class="sub">Indian (NSE/BSE) and US stocks, prices delayed about 15 minutes; US prices converted to rupees</div></div>
       <div class="actions"><button class="btn primary" data-act="add-stock">${icon('plus')}Add stock</button></div></div>
     <div class="panel">${hs.length ? `<table><thead><tr><th>Stock</th><th>Qty</th><th>Avg price</th><th>Price</th><th>Invested</th><th>Value</th><th>Gain</th><th>Today</th><th></th></tr></thead><tbody>
-    ${hs.map((h) => `<tr><td><div class="name">${esc(h.name || h.symbol)}</div><div class="meta">${esc(h.symbol.replace('.NS', ' · NSE').replace('.BO', ' · BSE'))}</div></td>
-      <td>${priv() ? '••' : h.qty}</td><td>${nav4(h.avgPrice)}</td><td>${nav4(h.price)}</td><td>${inr(h.invested)}</td><td>${inr(h.value)}</td>
+    ${hs.map((h) => `<tr><td><div class="name">${esc(h.name || h.symbol)}</div><div class="meta">${esc(/\.(NS|BO)$/.test(h.symbol) ? h.symbol.replace(/\.NS$/, ' · NSE').replace(/\.BO$/, ' · BSE') : h.symbol + ' · US')}</div></td>
+      <td>${priv() ? '••' : h.qty}</td><td>${nav4(h.avgPrice)}${h.avgLocal ? `<div class="meta">$${h.avgLocal}</div>` : ''}</td><td>${nav4(h.price)}${state.cache.prices[h.symbol]?.currency && state.cache.prices[h.symbol].currency !== 'INR' ? `<div class="meta">${state.cache.prices[h.symbol].currency} ${state.cache.prices[h.symbol].local}</div>` : ''}</td><td>${inr(h.invested)}</td><td>${inr(h.value)}</td>
       <td class="${cls(h.gain)}">${signed(h.gain)}<div class="small">${pct(h.gainPct)}</div></td><td class="${cls(h.dayChange)}">${h.dayChange ? signed(h.dayChange) : '—'}</td>
       <td><div class="row-actions"><button class="icon-btn" data-act="edit-stock" data-id="${h.id}">${icon('edit')}</button><button class="icon-btn" data-act="del-stock" data-id="${h.id}">${icon('trash')}</button></div></td></tr>`).join('')}
     </tbody></table>` : '<div class="empty">No stocks added.</div>'}</div>`;
@@ -940,6 +960,10 @@ async function act(a, d) {
     case 'family-sheet': return familySheet();
     case 'export-ics': return exportIcs();
     case 'add-policy': return formPolicy();
+    case 'add-rule': return formRule();
+    case 'edit-rule': return formRule(state.rules.find((x) => x.id === d.id));
+    case 'pause-rule': { const r = state.rules.find((x) => x.id === d.id); if (r) { r.paused = !r.paused; save(); render(); } return; }
+    case 'del-rule': { const r = state.rules.find((x) => x.id === d.id); if (!r || !(await confirmBox('Delete this rule?', 'Delete', true))) return; state.rules = state.rules.filter((x) => x !== r); save(); return render(); }
     case 'edit-policy': return formPolicy(state.policies.find((x) => x.id === d.id));
     case 'del-policy': { const p = state.policies.find((x) => x.id === d.id); if (!p || !(await confirmBox(`Remove ${p.name}?`, 'Remove', true))) return; state.policies = state.policies.filter((x) => x !== p); save(); return render(); }
     case 'add-asset': return formAsset();
@@ -1486,24 +1510,34 @@ async function exportIcs() {
 
 function formStock(ex = {}) {
   const editing = !!ex.id;
-  const [base, suffix] = (ex.symbol || '').split('.');
+  const m = (ex.symbol || '').match(/^(.*)\.(NS|BO)$/); const base = m ? m[1] : ex.symbol || '', suffix = m ? m[2] : null;
   openModal(editing ? 'Edit stock' : 'Add stock', `
     <div class="form">
       <div class="two"><label>Symbol<input name="sym" value="${esc(base || '')}" placeholder="e.g. INFY" style="text-transform:uppercase"/></label>
-        <label>Exchange<select name="ex"><option value="NS">NSE</option><option value="BO">BSE</option></select></label></div>
+        <label>Exchange<select name="ex"><option value="NS">NSE</option><option value="BO">BSE</option><option value="US">US (NASDAQ / NYSE)</option></select></label></div>
       <div class="two"><label>Quantity<input type="number" name="qty" min="0" step="1" value="${ex.qty ?? ''}"/></label>
-        <label>Average buy price (₹)<input type="number" name="avg" min="0" step="0.01" value="${ex.avgPrice ?? ''}"/></label></div>
+        <label id="avgLab">Average buy price (₹)<input type="number" name="avg" min="0" step="0.01" value="${ex.avgLocal ?? ex.avgPrice ?? ''}"/></label></div>
+      <div class="two hidden" id="fxRow"><label>US$ to ₹ rate when you bought<input type="number" name="buyfx" step="0.01" value="${ex.buyFx ?? state.cache.fx?.USD?.toFixed(2) ?? ''}" placeholder="e.g. 83.5"/></label><div class="hint" style="align-self:end">Enter the price in US$. Your cost in rupees uses this rate, so currency moves show up in your gain.</div></div>
       <label>Buy date<input type="date" name="date" value="${ex.date || Core.todayISO()}" max="${Core.todayISO()}"/></label>
       <div class="foot"><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Save</button></div></div>`, (root) => {
-    if (suffix) $('[name=ex]', root).value = suffix;
+    if (suffix) $('[name=ex]', root).value = suffix; else if (ex.symbol) $('[name=ex]', root).value = 'US';
+    const syncEx = () => { const us = $('[name=ex]', root).value === 'US'; $('#fxRow', root).classList.toggle('hidden', !us); $('#avgLab', root).firstChild.textContent = us ? 'Average buy price (US$)' : 'Average buy price (₹)'; };
+    $('[name=ex]', root).onchange = syncEx; syncEx();
     $('[data-close]', root).onclick = closeModal;
     $('[data-save]', root).onclick = async (e) => {
-      const sym = $('[name=sym]', root).value.trim().toUpperCase(), symbol = `${sym}.${$('[name=ex]', root).value}`;
+      const exch = $('[name=ex]', root).value, sym = $('[name=sym]', root).value.trim().toUpperCase(), symbol = exch === 'US' ? sym : `${sym}.${exch}`;
       const qty = parseFloat($('[name=qty]', root).value), avgPrice = parseFloat($('[name=avg]', root).value), date = $('[name=date]', root).value;
       if (!sym || !(qty > 0) || !(avgPrice > 0)) return toast('Fill in the symbol, quantity and price', true);
       busy(e.target, true, 'Checking…');
-      try { await fetchStock(symbol); } catch { busy(e.target, false, 'Save'); return toast(`Couldn't find ${symbol}. Use the NSE/BSE ticker.`, true); }
-      const rec = { symbol, name: state.cache.prices[symbol]?.name || sym, qty, avgPrice, date };
+      try { await fetchStock(symbol); } catch (err) { busy(e.target, false, 'Save'); return toast(err.message === 'no exchange rate' ? "Couldn't get the dollar rate. Check your internet." : `Couldn't find ${symbol}. Use the ${exch === 'US' ? 'US ticker, e.g. AAPL' : 'NSE/BSE ticker'}.`, true); }
+      if (exch === 'US' && state.cache.prices[symbol]?.currency !== 'USD') { busy(e.target, false, 'Save'); return toast(`${symbol} isn't priced in US dollars. Only US-listed stocks are supported for now.`, true); }
+      let rec = { symbol, name: state.cache.prices[symbol]?.name || sym, qty, avgPrice, date };
+      if (exch !== 'US') rec = { ...rec, avgLocal: undefined, buyFx: undefined, currency: undefined };
+      if (exch === 'US') {
+        const bf = parseFloat($('[name=buyfx]', root).value) || state.cache.prices[symbol]?.fx;
+        if (!(bf > 0)) { busy(e.target, false, 'Save'); return toast('Enter the US$ to ₹ rate when you bought', true); }
+        rec = { ...rec, avgLocal: avgPrice, buyFx: bf, avgPrice: avgPrice * bf, currency: 'USD' };
+      }
       if (editing) Object.assign(ex, rec); else state.stocks.push({ id: Core.uid(), ...rec });
       save(); closeModal(); render();
     };
@@ -1651,6 +1685,60 @@ async function paintBackups(main) {
   bind($('#bkList', main));
 }
 
+// ---------- my rules ----------
+function ruleContext() {
+  const an = Analyzer.analyze({ state, sum: lastSum || Core.summary(state, hist), histories: hist, bench, benches });
+  // market-only index of your funds (new money and withdrawals removed), drawdown from its 1-year high
+  const ser = Core.mfSeries(state, hist).filter((r) => r.date >= Core.addYears(Core.todayISO(), -1));
+  const allHist = ser.length && Object.keys(hist).length >= new Set(state.mfTx.map((t) => t.schemeCode)).size;
+  const portDD = allHist && ser.length > 5 ? Core.drawdown(Core.flowIndex(ser), 366)?.fromPeak ?? null : null;
+  let mixDrift = null;
+  if (state.settings.targetMix) {
+    const now = Core.mixNow(state, lastSum, state.settings.mixSkipEmergency !== false), tot = Object.values(now).reduce((a, b) => a + b, 0), t = state.settings.targetMix, ts = Object.values(t).reduce((a, b) => a + b, 0);
+    if (tot) mixDrift = Math.max(...Core.CLASSES.map((c) => Math.abs((now[c] || 0) / tot - (t[c] || 0) / ts)));
+  }
+  return { niftyDD: bench?.hist?.length ? Core.drawdown(bench.hist).fromPeak : null, portDD, mixDrift, funds: an.funds.map((f) => ({ ...f, name: short(f.schemeName) })) };
+}
+function runRules() {
+  if (!(state.rules || []).length) return [];
+  const fired = Core.evaluateRules(state.rules, ruleContext());
+  if (fired.length) save();
+  fired.forEach((r) => notify('One of your rules applies now', `You wrote: "${r.text.slice(0, 140)}" ${r.status?.now ? '(' + r.status.now + ')' : ''}`, `rule:${r.id}:${r.firedAt}`));
+  return fired;
+}
+const TRIGGERS = {
+  'nifty-fall': { label: 'The Nifty 50 falls from its 1-year high by', unit: '%', def: 20 },
+  'portfolio-fall': { label: 'My funds fall from their 1-year high by', unit: '%', def: 15 },
+  'fund-behind': { label: 'A fund trails its own index (3-year, a year) by', unit: 'points', def: 3 },
+  'mix-drift': { label: 'My mix drifts from my target by', unit: 'points', def: 10 },
+  none: { label: 'No trigger: just keep it visible', unit: '', def: 0 },
+};
+const triggerText = (t) => (!t || t.type === 'none' ? 'Always shown' : `${TRIGGERS[t.type].label} ${t.pct ?? t.pts}${TRIGGERS[t.type].unit === '%' ? '%' : ' ' + TRIGGERS[t.type].unit}`);
+function formRule(ex) {
+  const r = ex || { trigger: { type: 'nifty-fall', pct: 20 } };
+  openModal(ex ? 'Edit rule' : 'Write a rule for later', `
+    <div class="form">
+      <div class="hint" style="margin:0">Decide now, while you're calm, what you'll do when something happens. When it does, Money Hub shows you your own words.</div>
+      <label>When<select name="type">${Object.entries(TRIGGERS).map(([k, v]) => `<option value="${k}" ${k === r.trigger?.type ? 'selected' : ''}>${v.label}${v.unit ? '…' : ''}</option>`).join('')}</select></label>
+      <label id="thrWrap">Amount<input type="number" name="thr" step="1" min="1" value="${r.trigger?.pct ?? r.trigger?.pts ?? 20}"/></label>
+      <label>I will…<textarea name="text" rows="3" placeholder="e.g. Keep every SIP running and put an extra ₹2,000 into the large cap fund. Not check the app daily.">${esc(r.text || '')}</textarea></label>
+      <div class="foot"><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Save rule</button></div></div>`, (root) => {
+    const sync = (changed) => { const t = $('[name=type]', root).value; $('#thrWrap', root).classList.toggle('hidden', t === 'none'); $('#thrWrap', root).firstChild.textContent = TRIGGERS[t].unit === '%' ? 'By how much (%)' : 'By how many points'; if (changed || !ex) $('[name=thr]', root).value = TRIGGERS[t].def; };
+    $('[name=type]', root).onchange = () => sync(true); sync(false); if (ex) $('[name=thr]', root).value = r.trigger?.pct ?? r.trigger?.pts ?? TRIGGERS[r.trigger?.type || 'none'].def;
+    $('[data-close]', root).onclick = closeModal;
+    $('[data-save]', root).onclick = () => {
+      const type = $('[name=type]', root).value, v = parseFloat($('[name=thr]', root).value), text = $('[name=text]', root).value.trim();
+      if (!text) return toast('Write what you will do', true);
+      if (type !== 'none' && !(v > 0)) return toast('Enter how much', true);
+      const trigger = type === 'none' ? { type } : TRIGGERS[type].unit === '%' ? { type, pct: v } : { type, pts: v };
+      state.rules ||= [];
+      const same = ex && JSON.stringify(ex.trigger) === JSON.stringify(trigger);
+      if (ex) Object.assign(ex, { text, trigger, active: same ? ex.active : false }); else state.rules.push({ id: Core.uid(), created: Core.todayISO(), text, trigger });
+      runRules(); save(); closeModal(); render();
+    };
+  });
+}
+
 // ---------- family info sheet (PDF) ----------
 async function familySheet() {
   const s = lastSum, nw = Core.netWorth(state, s), today = Core.todayISO();
@@ -1715,7 +1803,7 @@ function notify(title, body, key) {
   state.settings.notified ||= {};
   if (key && state.settings.notified[key]) return false;
   try {
-    const n = new Notification(title, { body: priv() ? body.replace(/₹[\d,]+/g, '₹ ••••') : body, silent: false });
+    const n = new Notification(title, { body: priv() ? body.replace(/(₹|Rs\.?|INR)\s?[\d,.]+(\s?(k|lakh|L|cr|crore))?/gi, '₹ ••••') : body, silent: false });
     n.onclick = () => { window.api.show(); if (key && key.startsWith('review:')) { view = 'review'; ui.month = key.slice(7); render(); } };
   } catch { return false; }
   if (key) { state.settings.notified[key] = Core.todayISO(); save(); }
@@ -1732,6 +1820,7 @@ function takeSnapshot() {
 function checkReminders() {
   takeSnapshot();
   autoBackup();
+  try { runRules(); } catch { /* rules need data; skip */ }
   if (state.settings.notify === false) return;
   const today = Core.todayISO();
   if (today.slice(8) <= '05') { const d = new Date(); const pm = new Date(d.getFullYear(), d.getMonth() - 1, 1); const ym = `${pm.getFullYear()}-${String(pm.getMonth() + 1).padStart(2, '0')}`;

@@ -721,8 +721,64 @@
     return Object.entries(b).map(([name, value]) => ({ name, value }));
   }
 
+  // ---------- whole-wealth mix ----------
+  const WEALTH = ['Equity', 'Debt & fixed income', 'Gold & silver', 'Real estate', 'Cash'];
+  function wealthMix(state, sum, today = todayISO()) {
+    const m = Object.fromEntries(WEALTH.map((k) => [k, 0]));
+    sum.mf.forEach((h) => { m[h.bucket === 'Debt' || /Arbitrage/i.test(h.category) ? 'Debt & fixed income' : h.bucket === 'Gold' ? 'Gold & silver' : 'Equity'] += h.value; }); // hybrid counted as equity (most hold 65%+ equity)
+    sum.st.forEach((h) => { m.Equity += h.value; });
+    sum.ot.forEach((h) => { const c = h.category || ''; const k = /Gold|Silver/i.test(c) ? 'Gold & silver' : /Fixed|Bond|PPF|Liquid/i.test(c) ? 'Debt & fixed income' : /Savings/i.test(c) ? 'Cash' : /Real estate/i.test(c) ? 'Real estate' : /Crypto/i.test(c) ? 'Equity' : null; if (k) m[k] += h.value; });
+    for (const a of state.assets || []) {
+      const v = assetValue(a, today, state.cache.metal || {}).value, t = a.type || '';
+      if (/Car|Two-wheeler|Gadget/i.test(t)) continue; // things you use, not investments
+      const k = /Bank|cash/i.test(t) ? 'Cash' : /House|Land/i.test(t) ? 'Real estate' : a.method === 'grams' ? 'Gold & silver'
+        : /NPS|US \/ foreign|ESOP|Crypto/i.test(t) ? 'Equity' : /Insurance|lent|^Other$/i.test(t) ? null : 'Debt & fixed income';
+      if (k) m[k] += v;
+    }
+    const total = Object.values(m).reduce((a, b) => a + b, 0);
+    return WEALTH.map((name) => ({ name, value: m[name], share: total ? m[name] / total : 0 }));
+  }
+
+  // Time-weighted index of the fund portfolio: market movement only, new money and withdrawals removed.
+  // idx_t = idx_{t-1} × (V_t − flow_t) / V_{t-1}, where flow is the change in money put in between samples.
+  function flowIndex(series) {
+    const out = []; let idx = 100;
+    for (let i = 0; i < series.length; i++) {
+      const p = series[i];
+      if (i > 0) { const q = series[i - 1]; const flow = p.invested - q.invested; if (q.value > 0) idx *= Math.max(0, (p.value - flow) / q.value); }
+      out.push([p.date, idx]);
+    }
+    return out;
+  }
+
+  // ---------- my rules ----------
+  // trigger: { type: 'nifty-fall' | 'portfolio-fall', pct } | { type: 'fund-behind', pts } | { type: 'mix-drift', pts } | { type: 'none' }
+  function ruleState(rule, ctx) {
+    const t = rule.trigger || { type: 'none' };
+    switch (t.type) {
+      case 'nifty-fall': { const dd = ctx.niftyDD; if (dd == null) return { known: false }; return { known: true, hit: -dd >= t.pct / 100, rearm: -dd < t.pct / 200, now: `Nifty 50 is ${(Math.max(0, -dd) * 100).toFixed(1)}% below its 1-year high` }; }
+      case 'portfolio-fall': { const dd = ctx.portDD; if (dd == null) return { known: false }; return { known: true, hit: -dd >= t.pct / 100, rearm: -dd < t.pct / 200, now: `Your funds are ${(Math.max(0, -dd) * 100).toFixed(1)}% below their 1-year high` }; }
+      case 'fund-behind': { const fs = ctx.funds || []; if (!fs.some((f) => f.r3 != null && f.ix?.r3 != null)) return { known: false }; const bad = fs.filter((f) => f.r3 != null && f.ix?.r3 != null && (f.ix.r3 - f.r3) * 100 >= t.pts); return { known: true, hit: bad.length > 0, rearm: bad.length === 0, now: bad.length ? `${bad.map((f) => f.name).join(', ')} trail${bad.length === 1 ? 's' : ''} its index by ${t.pts}+ points a year over 3 years` : 'No fund trails its index by that much' }; }
+      case 'mix-drift': { const d = ctx.mixDrift; if (d == null) return { known: false }; return { known: true, hit: d * 100 >= t.pts, rearm: d * 100 < t.pts / 2, now: `Your mix is up to ${(d * 100).toFixed(1)} points off target` }; }
+      default: return { known: true, hit: false, rearm: true, now: '' };
+    }
+  }
+  // Updates fired/armed flags; returns rules that just fired (once per episode until conditions ease).
+  function evaluateRules(rules, ctx, today = todayISO()) {
+    const fired = [];
+    for (const r of rules || []) {
+      if (r.paused) continue;
+      const st = ruleState(r, ctx);
+      r.status = st;
+      if (!st.known) continue;
+      if (st.hit && !r.active) { r.active = true; r.firedAt = today; fired.push(r); }
+      else if (!st.hit && st.rearm) r.active = false;
+    }
+    return fired;
+  }
+
   function emptyState() {
-    return { version: 2, mfTx: [], sips: [], stocks: [], others: [], goals: [], snapshots: {}, journal: [], assets: [], loans: [], policies: [], cache: { nav: {}, prices: {} }, settings: { theme: 'light', sipConfirmMigrated: true } };
+    return { version: 2, mfTx: [], sips: [], stocks: [], others: [], goals: [], snapshots: {}, journal: [], assets: [], loans: [], policies: [], rules: [], cache: { nav: {}, prices: {} }, settings: { theme: 'light', sipConfirmMigrated: true } };
   }
   function migrate(s) {
     const e = emptyState();
@@ -734,7 +790,7 @@
     }
     return {
       ...e, ...s, version: 2,
-      mfTx: s.mfTx || [], sips: s.sips || [], stocks: s.stocks || [], others: s.others || [], goals: s.goals || [], snapshots: s.snapshots || {}, journal: s.journal || [], assets: s.assets || [], loans: s.loans || [], policies: s.policies || [],
+      mfTx: s.mfTx || [], sips: s.sips || [], stocks: s.stocks || [], others: s.others || [], goals: s.goals || [], snapshots: s.snapshots || {}, journal: s.journal || [], assets: s.assets || [], loans: s.loans || [], policies: s.policies || [], rules: s.rules || [],
       cache: { nav: s.cache?.nav || {}, prices: s.cache?.prices || {}, metal: s.cache?.metal || null },
       settings: { ...e.settings, ...(s.settings || {}) },
     };
@@ -744,7 +800,7 @@
     toISO, parseISO, todayISO, addDays, addYears, daysBetween, uid, round,
     navOnOrAfter, navOnOrBefore, sipDueDates, nextSipDate, pendingSipTransactions,
     xirr, cagr, drawdown, fifo, bucketOf, mfHoldings, stockHoldings, otherHoldings, summary,
-    mfSeries, benchmarkCompare, fyRange, applyCas, fundHouse, upcomingEvents, liquidity, nextDue, assetValue, emi, loanStatus, netWorth, workingDaysBetween, unitsOn, dataHealth, CLASSES, classOf, mixNow, steer, monthsToTarget, realisedAll, monthReview, monthEnd, assetValues, annuity, goalStatus, linkedShare, emergencyCover, sipFutureValue, emptyState, migrate,
+    mfSeries, benchmarkCompare, fyRange, applyCas, fundHouse, flowIndex, WEALTH, wealthMix, ruleState, evaluateRules, upcomingEvents, liquidity, nextDue, assetValue, emi, loanStatus, netWorth, workingDaysBetween, unitsOn, dataHealth, CLASSES, classOf, mixNow, steer, monthsToTarget, realisedAll, monthReview, monthEnd, assetValues, annuity, goalStatus, linkedShare, emergencyCover, sipFutureValue, emptyState, migrate,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = Core;
   else root.Core = Core;
