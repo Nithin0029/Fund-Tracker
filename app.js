@@ -15,7 +15,21 @@ const BENCH_RULES = {
   'Small cap': { label: 'Nifty Smallcap 250', re: [/^Nippon India Nifty Smallcap 250 Index Fund.*Direct.*Growth/i, /Nifty Smallcap 250 Index Fund.*Direct.*Growth/i] },
   'Flexi / multi cap': { label: 'Nifty 500', re: [/^Motilal Oswal Nifty 500 Index Fund.*Direct.*Growth/i, /Nifty 500 Index Fund.*Direct.*Growth/i] },
 };
-const ui = { range: '1Y', navRange: '1Y' };
+const ui = { range: '1Y', navRange: '1Y', month: null };
+const TIPS = [
+  ['Why SIPs work in falls', 'A fixed amount buys more units when prices are low. Over years, that lowers your average cost: the main reason to keep SIPs running when markets drop.'],
+  ['Direct vs Regular', 'The same fund comes in two plans. Direct skips the distributor commission, so it costs about 0.5–1.5% less a year. Over 20 years that can be 15–25% more money.'],
+  ['What a bond actually is', 'A bond is a loan you give to a government or company. You get fixed interest (the coupon) and your money back at maturity. Prices move opposite to interest rates.'],
+  ['Bonds: ways in for small amounts', 'RBI Retail Direct lets you buy government bonds from ₹10,000 with no fees. Debt mutual funds or a Gilt fund let you start smaller, with daily liquidity.'],
+  ['Duration in one line', 'A bond fund with a duration of 5 years loses about 5% if interest rates rise by 1%, and gains about 5% if they fall by 1%. Short duration means less of this swing.'],
+  ['XIRR vs absolute return', 'Absolute return ignores time. XIRR answers "what yearly rate would turn my exact deposits into today\'s value?", which is the fair way to judge SIPs.'],
+  ['Tax-free gains each year', 'Up to ₹1.25 lakh of long-term equity gains a year are tax-free. Booking some each March and reinvesting resets your cost and saves tax later.'],
+  ['Emergency fund first', 'Before chasing returns, keep 3–6 months of expenses somewhere safe. It means a surprise never forces you to sell funds at a bad time.'],
+  ['Step up your SIP', 'Raising your SIP by 10% each year (as income grows) often matters more than finding the "best" fund.'],
+  ['Small caps and patience', 'Small-cap funds can fall 40–60% in bad years and take years to recover. Money you need within 5–7 years is better elsewhere.'],
+  ['Index funds', 'An index fund simply copies an index like the Nifty 50, at a very low cost. Many active funds fail to beat their index over 10 years.'],
+  ['Check, don\'t watch', 'Looking at your portfolio daily makes falls feel bigger and nudges bad decisions. Once a month, like this review, is enough.'],
+];
 
 // ---------- icons ----------
 const ICONS = {
@@ -36,6 +50,8 @@ const ICONS = {
   chev: '<polyline points="9 18 15 12 9 6"/>',
   eye: '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>',
   eyeoff: '<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/>',
+  review: '<rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>',
+  plan: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>',
   check: '<polyline points="20 6 9 17 4 12"/>',
   goals: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
   upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
@@ -43,7 +59,7 @@ const ICONS = {
 const icon = (n) => `<svg class="i" viewBox="0 0 24 24">${ICONS[n]}</svg>`;
 
 const NAV = [
-  ['dashboard', 'Portfolio'], ['goals', 'Goals'], ['funds', 'Mutual funds'], ['sips', 'SIPs'], ['stocks', 'Stocks'],
+  ['dashboard', 'Portfolio'], ['goals', 'Goals'], ['review', 'Monthly review'], ['plan', 'Plan & journal'], ['funds', 'Mutual funds'], ['sips', 'SIPs'], ['stocks', 'Stocks'],
   ['others', 'Gold & other'], ['analyzer', 'Analyzer'], ['settings', 'Settings'],
 ];
 
@@ -125,7 +141,7 @@ async function loadCachedHistories() {
     const cat = bc.find(([, c]) => c === codes[i]);
     if (codes[i] === state.settings.benchCode) bench = { code: d.code, name: d.meta?.name, hist: d.hist, label: 'Nifty 50' };
     if (cat) benches[cat[0]] = { code: d.code, name: d.meta?.name, hist: d.hist, label: BENCH_RULES[cat[0]]?.label || cat[0] };
-    if (codes[i] !== state.settings.benchCode && !cat) setNavInfo(codes[i], d);
+    if (allCodes().includes(codes[i])) setNavInfo(codes[i], d);
   });
 }
 
@@ -138,6 +154,7 @@ let refreshing = false;
 async function refreshAll({ quiet = false, force = false } = {}) {
   if (refreshing) return;
   refreshing = true;
+  try {
   const btn = $('#refreshBtn'); btn.classList.add('spin');
   const codes = allCodes(), syms = [...new Set(state.stocks.map((s) => s.symbol))];
   const total = codes.length + syms.length + 1;
@@ -159,6 +176,7 @@ async function refreshAll({ quiet = false, force = false } = {}) {
   if (errors.length) toast(`Couldn't update ${errors.length} item${errors.length > 1 ? 's' : ''}. Showing saved prices. Check your internet.`, true);
   else if (added.length) toast(`Added ${added.length} SIP instalment${added.length > 1 ? 's' : ''}`);
   else if (!quiet) toast('Prices are up to date');
+  } finally { refreshing = false; $('#refreshBtn').classList.remove('spin'); progress(null); }
 }
 
 async function fetchStock(symbol) {
@@ -367,6 +385,101 @@ const VIEWS = {
     </div>`;
   },
 
+  plan() {
+    const s = lastSum, tgt = state.settings.targetMix || null;
+    const now = Core.mixNow(state, s, state.settings.mixSkipEmergency !== false);
+    const tot = Object.values(now).reduce((a, b) => a + b, 0);
+    const monthly = state.settings.planMonthly ?? (s.monthlySip || 5000);
+    const put = tgt ? Core.steer(now, tgt, monthly) : null;
+    const months = tgt ? Core.monthsToTarget(now, tgt, monthly) : null;
+    const tsum = tgt ? Object.values(tgt).reduce((a, b) => a + b, 0) : 0;
+    const rows = Core.CLASSES.filter((c) => now[c] > 0 || (tgt && tgt[c] > 0));
+    const j = [...(state.journal || [])].sort((a, b) => (a.date < b.date ? 1 : -1));
+    const today = Core.todayISO();
+    const fundName = (c) => (c ? short(state.cache.nav[c]?.name || c) : '');
+    return `
+    <div class="head"><div><h1>Plan &amp; journal</h1><div class="sub">Decide your mix once, steer new money toward it, and write down why you make each move</div></div></div>
+    <div class="row two">
+      <div class="panel"><div class="panel-head"><h2>Target mix</h2><button class="btn" data-act="edit-mix">${tgt ? 'Change target' : 'Set a target'}</button></div>
+        ${!tot ? '<div class="muted">Add investments to see your mix.</div>' : `<table><thead><tr><th>Type</th><th>Now</th><th>Target</th><th>Off by</th>${put ? `<th>Next ${inr(monthly)} goes to</th>` : ''}</tr></thead><tbody>
+          ${rows.map((c) => { const n = tot ? now[c] / tot : 0, t = tgt ? (tgt[c] || 0) / tsum : null, off = t == null ? null : n - t;
+            return `<tr><td>${esc(c)}</td><td>${(n * 100).toFixed(1)}%</td><td>${t == null ? '—' : (t * 100).toFixed(0) + '%'}</td><td class="${off == null ? '' : Math.abs(off) < 0.02 ? 'pos' : 'neg'}">${off == null ? '—' : (off > 0 ? '+' : '') + (off * 100).toFixed(1) + ' pts'}</td>${put ? `<td>${Math.round(put[c] / 100) * 100 >= 100 ? `<b>${inr(Math.round(put[c] / 100) * 100)}</b>` : '<span class="muted">—</span>'}</td>` : ''}</tr>`; }).join('')}
+          </tbody></table>
+          ${tgt ? `<p class="small muted" style="margin:12px 0 0">${months === 0 ? 'You are on target (every type within 2 points).' : months != null ? `Putting ${inr(monthly)} a month this way gets you within 2 points of the target in about <b>${months} month${months > 1 ? 's' : ''}</b>, without selling anything (so no tax or exit load).` : 'New money alone can\'t get you there soon. Consider a one-time switch, keeping tax in mind.'} ${state.settings.mixSkipEmergency !== false ? 'Money linked to your emergency fund is left out.' : ''}</p>
+          <div class="form" style="margin-top:12px;grid-template-columns:220px auto;align-items:end;display:grid;gap:10px"><label>Money to invest this month (₹)<input type="number" id="planMonthly" value="${monthly}" min="0" step="500"/></label></div>` :
+          '<p class="small muted" style="margin:12px 0 0">Set the mix you want, for example how much in large caps, small caps, bonds and gold. Money Hub then tells you where each month\'s money should go to drift toward it, instead of selling.</p>'}`}
+      </div>
+      <div class="panel"><div class="panel-head"><h2>Decision journal</h2><button class="btn primary" data-act="add-note">${icon('plus')}Write a note</button></div>
+        <div class="journal">${j.map((e) => `<div class="je">
+          <div class="je-top"><span class="tag">${esc(e.kind)}</span>${e.code ? `<span class="small muted">${esc(fundName(e.code))}</span>` : ''}<span class="small muted" style="margin-left:auto">${fmtDate(e.date)}</span>
+            <button class="icon-btn" data-act="del-note" data-id="${e.id}" title="Delete">${icon('trash')}</button></div>
+          <div class="je-text">${esc(e.text)}</div>
+          ${e.revisit ? `<div class="small ${e.revisit <= today ? 'neg' : 'muted'}">${e.revisit <= today ? 'Time to look back: was this the right call?' : 'Look back on ' + fmtDate(e.revisit)}</div>` : ''}
+        </div>`).join('') || '<div class="muted">Before you start, stop, switch or sell, write one line on why. Six months later, Money Hub reminds you to check whether it was a good call. It\'s the fastest way to get better at investing.</div>'}</div></div>
+    </div>`;
+  },
+
+  review() {
+    const today = Core.todayISO(), cur = today.slice(0, 7);
+    const months = []; { const d = new Date(); for (let i = 0; i < 13; i++) { const x = new Date(d.getFullYear(), d.getMonth() - i, 1); months.push(`${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}`); } }
+    const ym = ui.month || (today.slice(8) <= '07' ? months[1] : cur);
+    const label = (m) => new Date(+m.slice(0, 4), +m.slice(5) - 1, 1).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+    const r = Core.monthReview(state, hist, ym, today);
+    const an = Analyzer.analyze({ state, sum: lastSum, histories: hist, bench, benches, privacy: priv() });
+    const todo = [];
+    const assumed = state.mfTx.filter((t) => t.source === 'sip' && !t.confirmed && Core.daysBetween(t.date, today) > 5).length;
+    if (assumed) todo.push(`Confirm ${assumed} SIP instalment${assumed > 1 ? 's' : ''}: <button class="link" data-act="import-cas">import this month's CAS</button> or tick ✓ on the <button class="link" data-go="sips">SIPs page</button> after checking your bank.`);
+    const lc = state.settings.lastCas;
+    if (!lc || Core.daysBetween(lc.at, today) > 45) todo.push(`Import a fresh CAS so every number matches your real statement. <button class="link" data-act="import-cas">Import CAS</button>`);
+    state.others.filter((o) => o.updatedAt && Core.daysBetween(o.updatedAt, today) > 30).forEach((o) => todo.push(`Update the value of ${esc(o.name)} (last checked ${fmtDate(o.updatedAt, false)}).`));
+    (state.goals || []).forEach((g) => { const st = Core.goalStatus(g, state, lastSum); if (st.status === 'behind') todo.push(`"${esc(g.name)}" is behind: about ${inr(Math.ceil(st.gapMonthly / 100) * 100)} more a month would fix it. <button class="link" data-go="goals">Goals</button>`); });
+    const md = today.slice(5); if (md >= '01-15' && md <= '03-25' && an.tax.harvest > 1000) todo.push(`Book about ${inr(an.tax.harvest)} of long-term gains tax-free before 31 March. <button class="link" data-go="analyzer">See Analyzer → Tax</button>`);
+    const watch = an.checks.filter((c) => c.level === 'watch').length; if (watch) todo.push(`${watch} item${watch > 1 ? 's' : ''} flagged in the <button class="link" data-go="analyzer">Analyzer</button>.`);
+    (state.journal || []).filter((e) => e.revisit && e.revisit <= today).forEach((e) => todo.push(`Look back on your note from ${fmtDate(e.date, false)}: "${esc(e.text.slice(0, 90))}${e.text.length > 90 ? '…' : ''}" <button class="link" data-go="plan">Journal</button>`));
+    if (state.settings.targetMix) { const nowM = Core.mixNow(state, lastSum, state.settings.mixSkipEmergency !== false); const putM = Core.steer(nowM, state.settings.targetMix, lastSum.monthlySip || 0); const top = Object.entries(putM).filter(([, v]) => v >= 100).sort((a, b) => b[1] - a[1]); if (top.length && lastSum.monthlySip) todo.push(`To move toward your target mix, this month's ${inr(lastSum.monthlySip)} would best go to: ${top.map(([k, v]) => `${esc(k)} ${inr(Math.round(v / 100) * 100)}`).join(', ')}. <button class="link" data-go="plan">Plan</button>`); }
+    if (!(state.goals || []).some((g) => g.kind === 'emergency')) todo.push(`Set up an emergency fund goal. <button class="link" data-go="goals">Goals</button>`);
+    // fall-mode: units bought cheaper
+    const dd = bench?.hist ? Core.drawdown(bench.hist) : null;
+    const buys = r.txs.filter((t) => t.type !== 'sell');
+    let cheaper = null;
+    if (buys.length) {
+      const c = buys.map((t) => { const h = hist[t.schemeCode]; if (!h) return null; const from = Core.addDays(t.date, -365); let peak = 0; for (const [d, n] of h) if (d >= from && d <= t.date) peak = Math.max(peak, n); return peak ? 1 - (t.amount / t.units) / peak : null; }).filter((x) => x != null);
+      if (c.length) cheaper = c.reduce((a, b) => a + b, 0) / c.length;
+    }
+    const falling = (r.marketPct != null && r.marketPct < -0.03) || (dd && dd.fromPeak < -0.1);
+    const tip = TIPS[(+ym.slice(0, 4) * 12 + +ym.slice(5)) % TIPS.length];
+    const snaps = Object.entries(state.snapshots || {}).sort(([a], [b]) => (a < b ? -1 : 1)).slice(-12);
+    const smax = Math.max(...snaps.map(([, v]) => v.value), 1), smin = Math.min(...snaps.map(([, v]) => v.value), smax);
+    return `
+    <div class="head"><div><h1>${label(ym)}</h1><div class="sub">${ym === cur ? 'This month so far' : 'Monthly review'} · ${fmtDate(r.start, false)} to ${fmtDate(r.end, false)}</div></div>
+      <div class="actions"><select class="sel" id="monthSel">${months.map((m) => `<option value="${m}" ${m === ym ? 'selected' : ''}>${label(m)}</option>`).join('')}</select></div></div>
+    <div class="stats5" style="grid-template-columns:repeat(4,1fr)">
+      <div class="tile stat"><div class="k">Fund value</div><div class="v">${inr(r.endValue)}</div><div class="s muted">from ${inr(r.startValue)}</div></div>
+      <div class="tile stat"><div class="k">You put in</div><div class="v">${inr(r.putIn)}</div><div class="s muted">${r.txs.filter((t) => t.type !== 'sell').length} purchase${r.txs.filter((t) => t.type !== 'sell').length === 1 ? '' : 's'}${r.tookOut ? ' · took out ' + inr(r.tookOut) : ''}</div></div>
+      <div class="tile stat"><div class="k">Market move</div><div class="v ${cls(r.market)}">${signed(r.market)}</div><div class="s ${cls(r.marketPct)}">${r.marketPct == null ? '<span class="muted">—</span>' : pct(r.marketPct, 1) + ' on what you held'}</div></div>
+      <div class="tile stat"><div class="k">Overall change</div><div class="v ${cls(r.change)}">${signed(r.change)}</div><div class="s muted">your money + the market</div></div>
+    </div>
+    ${falling ? `<div class="calm"><h2>Markets are down. Here's what that means for you.</h2>
+      <p>${dd && dd.fromPeak < -0.1 ? `The Nifty 50 is ${Math.round(-dd.fromPeak * 100)}% below its 1-year high. ` : ''}${cheaper != null && cheaper > 0.01 ? `Your purchases this month got units about <b>${Math.round(cheaper * 100)}% cheaper</b> than at their 1-year highs. ` : ''}Falls are when SIPs do their best work: the same rupees buy more units, which pays off when prices recover. Stopping SIPs now is the most common costly mistake. If the fall makes you anxious, look less often, not invest less.</p></div>` : ''}
+    <div class="row half" style="margin-top:16px">
+      <div class="panel"><div class="panel-head"><h2>To do this month</h2><span class="note">${todo.length || 'Nothing'}</span></div>
+        ${todo.length ? `<ol class="todo">${todo.map((t) => `<li>${t}</li>`).join('')}</ol>` : '<div class="muted">All clear. Nothing needs your attention.</div>'}</div>
+      <div class="panel"><div class="panel-head"><h2>Your funds this month</h2></div>
+        ${r.funds.length ? `<table><thead><tr><th>Fund</th><th>Fund moved</th><th>Its index</th><th>You bought</th></tr></thead><tbody>
+        ${r.funds.map((f) => { const h = lastSum.mf.find((x) => x.schemeCode === f.code); const b = h && (benches[h.bucket]?.hist?.length ? benches[h.bucket] : bench?.hist?.length ? bench : null); const n0 = b ? Core.navOnOrBefore(b.hist, Core.addDays(r.start, -1)) : null, n1 = b ? Core.navOnOrBefore(b.hist, r.end) : null; const ir = n0 && n1 ? n1.nav / n0.nav - 1 : null;
+          return `<tr class="click" data-fund="${f.code}"><td>${esc(short(state.cache.nav[f.code]?.name || f.code))}</td><td class="${cls(f.ret)}">${pct(f.ret, 1)}</td><td class="muted">${pct(ir, 1)}${b ? ` <span class="small">${esc(b.label)}</span>` : ''}</td><td>${f.bought ? inr(f.bought) : '—'}</td></tr>`; }).join('')}
+        </tbody></table>` : '<div class="muted">No funds yet.</div>'}</div>
+    </div>
+    <div class="row half" style="margin-top:16px">
+      <div class="panel"><div class="panel-head"><h2>Goals</h2><button class="link" data-go="goals">Open</button></div>
+        ${(state.goals || []).length ? (state.goals || []).map((g) => { const st = Core.goalStatus(g, state, lastSum); return `<div class="hbar"><span>${esc(g.name)}</span><div class="track"><i class="${st.status === 'behind' ? 'neg' : 'pos'}" style="width:${(st.progress * 100).toFixed(1)}%"></i></div><span class="p">${Math.round(st.progress * 100)}%</span></div>`; }).join('') : '<div class="muted">No goals yet. <button class="link" data-go="goals">Add one</button></div>'}
+        ${snaps.length > 1 ? `<div class="panel-head" style="margin-top:18px"><h2>Total value by month</h2><span class="note">saved each month you open the app</span></div>
+          <div class="snapbars">${snaps.map(([m, v]) => `<div title="${label(m)}: ${inr(v.value)}"><i style="height:${smax > smin ? 18 + ((v.value - smin) / (smax - smin)) * 82 : 60}%"></i><span>${new Date(+m.slice(0, 4), +m.slice(5) - 1, 1).toLocaleDateString('en-IN', { month: 'short' })}</span></div>`).join('')}</div>` : ''}</div>
+      <div class="panel learn"><div class="panel-head"><h2>Learn: ${esc(tip[0])}</h2><span class="note">one idea a month</span></div><p>${esc(tip[1])}</p>
+        <div class="actions" style="margin-top:14px"><button class="btn" data-act="export-tx">Export transactions (CSV)</button><button class="btn" data-act="export-gains">Capital gains report (CSV)</button></div></div>
+    </div>`;
+  },
+
   goals() {
     const s = lastSum, goals = state.goals || [];
     const hasEm = goals.some((g) => g.kind === 'emergency');
@@ -561,10 +674,13 @@ const VIEWS = {
 const checkHTML = (c) => `<div class="check ${c.level}"><div><div class="t">${esc(c.title)}</div><div class="b">${esc(c.body)}</div></div></div>`;
 
 const AFTER = {
+  plan(main) { const pm = $('#planMonthly', main); if (pm) pm.onchange = () => { state.settings.planMonthly = Math.max(0, parseFloat(pm.value) || 0); save(); render(); }; },
+  review(main) { const sel = $('#monthSel', main); if (sel) sel.onchange = () => { ui.month = sel.value; render(); }; },
   settings(main) {
     window.api.updateState().then(paintUpdate);
     const n = $('#setNotify', main), l = $('#setLogin', main);
     n.onchange = () => { state.settings.notify = n.checked; save(); if (n.checked) checkReminders(true); };
+    window.api.updateState().then((u) => { if (u && u.packaged === false) l.closest('label').classList.add('hidden'); });
     window.api.loginItem().then((on) => (l.checked = !!on));
     l.onchange = async () => { l.checked = await window.api.loginItem(l.checked); toast(l.checked ? 'Money Hub will start with Windows' : 'Turned off'); };
   },
@@ -651,6 +767,13 @@ async function act(a, d) {
     case 'check-update': { const r = await window.api.checkUpdate(); paintUpdate(r); if (r.status === 'latest') toast('You have the latest version'); return; }
     case 'install-update': return installUpdate();
     case 'test-notify': return notify('Reminders are on', 'This is how Money Hub will remind you about SIPs, goals and tax deadlines.', 'test-' + Date.now());
+    case 'edit-mix': return formMix();
+    case 'add-note': return formNote();
+    case 'del-note':
+      if (!(await confirmBox('Delete this note?', 'Delete', true))) return;
+      state.journal = state.journal.filter((e) => e.id !== d.id); save(); return render();
+    case 'export-tx': return exportTransactions();
+    case 'export-gains': return exportGains();
     case 'force-refresh': return refreshAll({ force: true });
     case 'reset':
       if (!(await confirmBox('Delete all data? Export a backup first if you might want it back.', 'Delete everything', true))) return;
@@ -800,7 +923,7 @@ function fundDetail(code) {
     <div class="panel-head"><h2>NAV</h2>${segHTML(['6M', '1Y', '3Y', '5Y', 'All'], ui.navRange, 'data-nr')}</div>
     <div class="chart" id="navChart"></div>
     <div class="panel-head" style="margin-top:18px"><h2>Transactions <span class="note" style="font-family:Plex,sans-serif">${txs.length}</span></h2>
-      <div class="actions"><button class="btn" data-fadd>${icon('plus')}Add entry</button><button class="btn" data-fswitch>Change fund</button><button class="btn danger" data-fdel>${icon('trash')}Delete fund</button></div></div>
+      <div class="actions"><button class="btn" data-fnote>Note</button><button class="btn" data-fadd>${icon('plus')}Add entry</button><button class="btn" data-fswitch>Change fund</button><button class="btn danger" data-fdel>${icon('trash')}Delete fund</button></div></div>
     <table><thead><tr><th>Date</th><th>Type</th><th>Amount</th><th>NAV</th><th>Units</th><th></th></tr></thead><tbody>
     ${txs.map((t) => `<tr><td>${fmtDate(t.date)}</td><td>${t.type === 'sell' ? '<span class="tag warn">Redeemed</span>' : t.sipKey ? (t.source === 'sip' && !t.confirmed ? '<span class="tag warn" title="Added automatically; not yet confirmed by a CAS">SIP · assumed</span>' : '<span class="tag">SIP ✓</span>') : '<span class="tag">Purchase</span>'}</td>
       <td>${inr(t.amount)}</td><td>${nav4(t.nav)}</td><td>${units3(t.units)}</td><td><div class="row-actions"><button class="icon-btn" data-edit="${t.id}" title="Edit">${icon('edit')}</button><button class="icon-btn" data-del="${t.id}" title="Delete">${icon('trash')}</button></div></td></tr>`).join('')}
@@ -814,6 +937,7 @@ function fundDetail(code) {
     requestAnimationFrame(draw);
     $$('[data-nr]', root).forEach((b) => (b.onclick = () => { ui.navRange = b.dataset.nr; $$('[data-nr]', root).forEach((x) => x.classList.toggle('on', x === b)); draw(); }));
     $$('[data-edit]', root).forEach((b) => (b.onclick = () => formTxEdit(state.mfTx.find((x) => x.id === b.dataset.edit))));
+    $('[data-fnote]', root).onclick = () => formNote({ code });
     $('[data-fadd]', root).onclick = () => formTxEdit({ schemeCode: code, schemeName: name, type: 'buy', date: Core.todayISO() }, true);
     $('[data-fswitch]', root).onclick = () => formSwitchFund(code, name);
     $('[data-fdel]', root).onclick = async () => {
@@ -949,6 +1073,56 @@ function formGoal(ex, emergency = false) {
       state.goals ||= [];
       if (ex) Object.assign(ex, rec); else state.goals.push({ id: Core.uid(), ...rec });
       save(); closeModal(); view = 'goals'; render(); toast('Goal saved');
+    };
+  });
+}
+
+function formMix() {
+  const cur = state.settings.targetMix || {};
+  const now = Core.mixNow(state, lastSum, state.settings.mixSkipEmergency !== false);
+  const tot = Object.values(now).reduce((a, b) => a + b, 0) || 1;
+  const EX = {
+    'Mostly large caps': { 'Large cap & index': 60, 'Flexi / multi cap': 15, 'Mid cap': 5, 'Small cap': 5, 'Debt & bonds': 10, Gold: 5 },
+    'Balanced growth': { 'Large cap & index': 40, 'Flexi / multi cap': 20, 'Mid cap': 10, 'Small cap': 10, 'Debt & bonds': 15, Gold: 5 },
+    'Keep what I have now': Object.fromEntries(Object.entries(now).map(([k, v]) => [k, Math.round((v / tot) * 100)])),
+  };
+  openModal('Target mix', `
+    <div class="form">
+      <div class="hint" style="margin:0">Pick a starting point, then adjust. The examples are only examples; choose what fits your goals and how much of a fall you can sit through.</div>
+      <div class="actions">${Object.keys(EX).map((k) => `<button class="btn" data-ex="${esc(k)}">${esc(k)}</button>`).join('')}</div>
+      <div class="link-list">${Core.CLASSES.map((c) => `<div class="lr"><span>${esc(c)} <span class="small muted">· now ${((now[c] / tot) * 100).toFixed(0)}%</span></span><span class="pctin"><input type="number" min="0" max="100" step="5" data-c="${esc(c)}" value="${cur[c] || 0}"/>%</span></div>`).join('')}</div>
+      <div class="hint" id="mixSum"></div>
+      <label class="check-row" style="padding:0"><input type="checkbox" id="mixEm" ${state.settings.mixSkipEmergency !== false ? 'checked' : ''}/> Leave out money set aside for my emergency fund</label>
+      <div class="foot"><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Save target</button></div></div>`, (root) => {
+    const sum = () => { const t = $$('[data-c]', root).reduce((a, i) => a + (parseFloat(i.value) || 0), 0); $('#mixSum', root).innerHTML = t === 100 ? '<span class="pos">Adds up to 100%</span>' : `<span class="neg">Adds up to ${t}%. Make it 100%.</span>`; return t; };
+    $$('[data-c]', root).forEach((i) => (i.oninput = sum)); sum();
+    $$('[data-ex]', root).forEach((b) => (b.onclick = () => { const e = EX[b.dataset.ex]; $$('[data-c]', root).forEach((i) => (i.value = e[i.dataset.c] || 0)); sum(); }));
+    $('[data-close]', root).onclick = closeModal;
+    $('[data-save]', root).onclick = () => {
+      if (Math.abs(sum() - 100) > 0.5) return toast('The target should add up to 100%', true);
+      const t = {}; $$('[data-c]', root).forEach((i) => { const v = parseFloat(i.value) || 0; if (v) t[i.dataset.c] = v; });
+      state.settings.targetMix = t; state.settings.mixSkipEmergency = $('#mixEm', root).checked;
+      save(); closeModal(); render(); toast('Target saved');
+    };
+  });
+}
+
+function formNote(pre = {}) {
+  const funds = lastSum.mf;
+  openModal('Write a note', `
+    <div class="form">
+      <div class="two"><label>What are you doing?<select name="kind">${['Note', 'Start SIP', 'Stop SIP', 'Increase SIP', 'Buy', 'Sell', 'Switch', 'Hold'].map((k) => `<option ${k === pre.kind ? 'selected' : ''}>${k}</option>`).join('')}</select></label>
+        <label>Fund (optional)<select name="code"><option value="">None</option>${funds.map((f) => `<option value="${f.schemeCode}" ${f.schemeCode === pre.code ? 'selected' : ''}>${esc(short(f.schemeName))}</option>`).join('')}</select></label></div>
+      <label>Why?<textarea name="text" rows="4" placeholder="e.g. Stopping the Tata SIP for 2 months to build the emergency fund first. Restart in Feb."></textarea></label>
+      <div class="two"><label>Remind me to look back<select name="rev"><option value="182">In 6 months</option><option value="91">In 3 months</option><option value="365">In 1 year</option><option value="0">No reminder</option></select></label><div></div></div>
+      <div class="foot"><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Save note</button></div></div>`, (root) => {
+    $('[data-close]', root).onclick = closeModal;
+    $('[data-save]', root).onclick = () => {
+      const text = $('[name=text]', root).value.trim();
+      if (!text) return toast('Write a line on why', true);
+      const rev = +$('[name=rev]', root).value;
+      (state.journal ||= []).push({ id: Core.uid(), date: Core.todayISO(), kind: $('[name=kind]', root).value, code: $('[name=code]', root).value || null, text, revisit: rev ? Core.addDays(Core.todayISO(), rev) : null });
+      save(); closeModal(); if (view === 'plan') render(); toast('Note saved');
     };
   });
 }
@@ -1093,6 +1267,38 @@ function casPreview(file, parsed) {
   draw();
 }
 
+// ---------- exports ----------
+const csv = (rows) => rows.map((r) => r.map((c) => { let v = c == null ? '' : String(c); if (typeof c === 'string' && /^[=+\-@\t\r]/.test(v) && isNaN(+v)) v = "'" + v; return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(',')).join('\r\n');
+async function exportTransactions() {
+  const rows = [['Date', 'Asset type', 'Name', 'Scheme code / symbol', 'Type', 'Amount (INR)', 'Units / qty', 'Price / NAV', 'Source']];
+  [...state.mfTx].sort((a, b) => (a.date < b.date ? -1 : 1)).forEach((t) => rows.push([t.date, 'Mutual fund', state.cache.nav[t.schemeCode]?.name || t.schemeName, t.schemeCode, t.type === 'sell' ? 'Redemption' : t.sipKey ? 'SIP' : 'Purchase', t.amount.toFixed(2), t.units, t.nav, t.source === 'sip' && !t.confirmed ? 'auto (unconfirmed)' : t.source]));
+  state.stocks.forEach((x) => rows.push([x.date, 'Stock', x.name, x.symbol, 'Holding', (x.qty * x.avgPrice).toFixed(2), x.qty, x.avgPrice, 'manual']));
+  state.others.forEach((x) => rows.push([x.date, x.category, x.name, '', 'Holding', x.invested.toFixed(2), '', '', 'manual']));
+  const p = await window.api.saveText(`money-hub-transactions-${Core.todayISO()}.csv`, csv(rows));
+  if (p) toast('Transactions exported');
+}
+async function exportGains() {
+  const all = Core.realisedAll(state);
+  if (!all.length) return toast('No redemptions yet, so there are no capital gains to report.');
+  const fys = [...new Set(all.map((r) => Core.fyRange(r.date).label))].sort().reverse();
+  const pick = fys.length === 1 ? fys[0] : await new Promise((res) => openModal('Capital gains report', `<div class="form"><label>Financial year<select name="fy">${fys.map((f) => `<option>${f}</option>`).join('')}</select></label>
+    <div class="hint">Sales are matched to purchases first-in-first-out, as the tax rules require.</div>
+    <div class="foot"><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Export</button></div></div>`, (root) => {
+      $('[data-close]', root).onclick = () => { closeModal(); res(null); };
+      $('[data-save]', root).onclick = () => { const v = $('[name=fy]', root).value; closeModal(); res(v); };
+    }));
+  if (!pick) return;
+  const use = all.filter((r) => Core.fyRange(r.date).label === pick);
+  const rows = [['Fund', 'Scheme code', 'Type', 'Bought on', 'Sold on', 'Days held', 'Units', 'Cost (INR)', 'Sale value (INR)', 'Gain (INR)', 'Term']];
+  use.forEach((r) => rows.push([r.name, r.code, r.equity ? 'Equity-oriented' : 'Debt / other', r.buyDate, r.date, r.days, r.units.toFixed(3), r.cost.toFixed(2), r.proceeds.toFixed(2), r.gain.toFixed(2), r.term]));
+  const eq = use.filter((r) => r.equity), lt = eq.filter((r) => r.term === 'Long-term').reduce((a, r) => a + r.gain, 0), st = eq.filter((r) => r.term === 'Short-term').reduce((a, r) => a + r.gain, 0);
+  rows.push([]); rows.push(['Equity long-term total', '', '', '', '', '', '', '', '', lt.toFixed(2)]); rows.push(['Equity short-term total', '', '', '', '', '', '', '', '', st.toFixed(2)]);
+  if (use.some((r) => !r.equity)) rows.push(['Debt / other funds: gains on units bought after 1 Apr 2023 are taxed at your slab rate; older units follow earlier rules. Check these rows with your CAS.']);
+  rows.push(['Note: FIFO matching. Cost includes stamp duty. Grandfathering for units bought before 1 Feb 2018 is not applied. Check against your CAS capital-gains statement before filing.']);
+  const p = await window.api.saveText(`capital-gains-${pick.replace(/\s+/g, '-')}.csv`, csv(rows));
+  if (p) toast(`${pick} capital gains exported`);
+}
+
 // ---------- reminders (Windows notifications) ----------
 function notify(title, body, key) {
   if (state.settings.notify === false) return false;
@@ -1100,20 +1306,31 @@ function notify(title, body, key) {
   if (key && state.settings.notified[key]) return false;
   try {
     const n = new Notification(title, { body: priv() ? body.replace(/₹[\d,]+/g, '₹ ••••') : body, silent: false });
-    n.onclick = () => window.api.show();
+    n.onclick = () => { window.api.show(); if (key && key.startsWith('review:')) { view = 'review'; ui.month = key.slice(7); render(); } };
   } catch { return false; }
   if (key) { state.settings.notified[key] = Core.todayISO(); save(); }
   return true;
 }
+function takeSnapshot() {
+  const s = Core.summary(state, hist);
+  if (!s.value) return;
+  state.snapshots ||= {};
+  state.snapshots[Core.todayISO().slice(0, 7)] = { value: Math.round(s.value), invested: Math.round(s.invested), at: Core.todayISO() };
+  save();
+}
 function checkReminders() {
+  takeSnapshot();
   if (state.settings.notify === false) return;
   const today = Core.todayISO();
+  if (today.slice(8) <= '05') { const d = new Date(); const pm = new Date(d.getFullYear(), d.getMonth() - 1, 1); const ym = `${pm.getFullYear()}-${String(pm.getMonth() + 1).padStart(2, '0')}`;
+    if (state.mfTx.length) notify(`Your ${pm.toLocaleDateString('en-IN', { month: 'long' })} review is ready`, 'Two minutes: what you put in, what the market did, and anything to do this month.', `review:${ym}`); }
   // forget keys older than 400 days
-  for (const [k, d] of Object.entries(state.settings.notified || {})) if (Core.daysBetween(d, today) > 400) delete state.settings.notified[k];
+  for (const [k, d] of Object.entries(state.settings.notified || {})) if (!k.startsWith('goal:') && Core.daysBetween(d, today) > 400) delete state.settings.notified[k];
   for (const sp of state.sips) {
     const next = Core.nextSipDate(sp, today);
     if (next && Core.daysBetween(today, next) === 1) notify('SIP goes out tomorrow', `₹${inrF.format(sp.amount)} for ${short(sp.schemeName)} on ${fmtDate(next, false)}. Keep the balance in your bank so it doesn't bounce.`, `sipdue:${sp.id}:${next}`);
   }
+  for (const e of state.journal || []) if (e.revisit && e.revisit <= today) notify('Time to look back on a decision', `On ${fmtDate(e.date, false)} you wrote: "${e.text.slice(0, 120)}${e.text.length > 120 ? '…' : ''}" Was it the right call?`, `journal:${e.id}`);
   const sum = Core.summary(state, hist);
   for (const g of state.goals || []) {
     const st = Core.goalStatus(g, state, sum, today);
@@ -1196,5 +1413,5 @@ let rz; window.addEventListener('resize', () => { clearTimeout(rz); rz = setTime
   if (stale) refreshAll({ quiet: true }); // 3. background: only what changed
   loadSchemes().catch(() => {});  // warm up fund search
   setTimeout(checkReminders, 20000);
-  setInterval(() => { refreshAll({ quiet: true }).then(checkReminders); }, 60 * 60 * 1000); // hourly while open
+  setInterval(() => { refreshAll({ quiet: true }).catch(() => {}).finally(checkReminders); }, 60 * 60 * 1000); // hourly while open
 })();

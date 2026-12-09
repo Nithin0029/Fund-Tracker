@@ -406,15 +406,100 @@
     return { months: st.current / exp, targetMonths: g.months || 6, status: st };
   }
 
+  // ---------- reports ----------
+  // Every sale across all funds (including funds you've fully exited), FIFO-matched to purchases.
+  function realisedAll(state) {
+    const groups = {};
+    for (const t of state.mfTx) (groups[t.schemeCode] ||= []).push(t);
+    const out = [];
+    for (const [code, txs] of Object.entries(groups)) {
+      const name = state.cache.nav[code]?.name || txs[0].schemeName || code;
+      const cat = state.cache.nav[code]?.category || txs[0].category || '';
+      const b = bucketOf(cat, name);
+      const equity = !!cat && !['Debt', 'Gold', 'Other'].includes(b) && !/International|Overseas|Global|Fund of Fund|FoF|US Equity|Nasdaq/i.test(cat + ' ' + name);
+      for (const r of fifo(txs).realised) out.push({ code, name, category: cat, equity, ...r, gain: r.proceeds - r.cost, term: !equity ? 'Check: debt/other rules' : r.days > 365 ? 'Long-term' : 'Short-term' });
+    }
+    return out.sort((a, b) => (a.date < b.date ? -1 : 1));
+  }
+  const monthEnd = (ym) => { const [y, m] = ym.split('-').map(Number); return toISO(new Date(y, m, 0)); };
+  // What happened in one month: money in/out, value change and how much of it was the market.
+  function monthReview(state, histories, ym, today = todayISO()) {
+    const start = `${ym}-01`, end0 = monthEnd(ym), end = end0 > today ? today : end0;
+    const prevEnd = addDays(start, -1);
+    // exact values on both dates (the series clamps its last point to the date asked for)
+    const first = state.mfTx.reduce((m, t) => (t.date < m ? t.date : m), '9999');
+    const valAt = (d) => (d < first ? { value: 0, invested: 0 } : mfSeries(state, histories, d).at(-1) || { value: 0, invested: 0 });
+    const a = valAt(prevEnd), b = valAt(end);
+    const txs = state.mfTx.filter((t) => t.date >= start && t.date <= end);
+    const putIn = txs.filter((t) => t.type !== 'sell').reduce((x, t) => x + t.amount, 0);
+    const tookOut = txs.filter((t) => t.type === 'sell').reduce((x, t) => x + t.amount, 0);
+    const change = b.value - a.value;
+    const market = change - putIn + tookOut;
+    const heldBy = (c, d) => state.mfTx.filter((t) => t.schemeCode === c && t.date <= d).reduce((u, t) => u + (t.type === 'sell' ? -t.units : t.units), 0);
+    const funds = Object.keys(histories).filter((c) => heldBy(c, end) > 0.001 || txs.some((t) => t.schemeCode === c)).map((c) => {
+      const h = histories[c]; const n0 = navOnOrBefore(h, prevEnd), n1 = navOnOrBefore(h, end);
+      return { code: c, ret: n0 && n1 ? n1.nav / n0.nav - 1 : null, bought: txs.filter((t) => t.schemeCode === c && t.type !== 'sell').reduce((x, t) => x + t.amount, 0) };
+    });
+    return { ym, start, end, startValue: a.value, endValue: b.value, putIn, tookOut, change, market, marketPct: a.value > 0 ? market / a.value : null, txs, funds };
+  }
+
+  // ---------- target mix ----------
+  const CLASSES = ['Large cap & index', 'Flexi / multi cap', 'Mid cap', 'Small cap', 'Direct stocks', 'Debt & bonds', 'Gold', 'Other'];
+  function classOf(kind, bucket) {
+    if (kind === 'st') return 'Direct stocks';
+    if (kind === 'mf') return ({ 'Large cap': 'Large cap & index', Index: 'Large cap & index', 'Flexi / multi cap': 'Flexi / multi cap', 'Mid cap': 'Mid cap', 'Small cap': 'Small cap', Debt: 'Debt & bonds', Gold: 'Gold', Hybrid: 'Flexi / multi cap', 'Sector / theme': 'Other' })[bucket] || 'Other';
+    if (/Gold|Silver/i.test(bucket)) return 'Gold';
+    if (/Fixed|Bond|PPF|Savings|Liquid/i.test(bucket)) return 'Debt & bonds';
+    return 'Other';
+  }
+  // current value per class; optionally leaving out money promised to the emergency fund
+  function mixNow(state, sum, excludeEmergency = true) {
+    const em = excludeEmergency ? (state.goals || []).find((g) => g.kind === 'emergency') : null;
+    const out = Object.fromEntries(CLASSES.map((c) => [c, 0]));
+    const take = (key, v) => v * (1 - Math.min(1, em?.links?.[key] || 0));
+    sum.mf.forEach((h) => { out[classOf('mf', h.bucket)] += take('mf:' + h.schemeCode, h.value); });
+    sum.st.forEach((h) => { out['Direct stocks'] += take('st:' + h.id, h.value); });
+    sum.ot.forEach((h) => { out[classOf('ot', h.category)] += take('ot:' + h.id, h.value); });
+    return out;
+  }
+  // Split new money so the mix moves toward the target without selling anything.
+  function steer(current, target, amount) {
+    const tot = Object.values(current).reduce((a, b) => a + b, 0) + amount;
+    const tsum = Object.values(target).reduce((a, b) => a + b, 0) || 1;
+    const want = {}, gap = {};
+    for (const c of Object.keys(target)) { want[c] = (target[c] / tsum) * tot; gap[c] = Math.max(0, want[c] - (current[c] || 0)); }
+    const gapSum = Object.values(gap).reduce((a, b) => a + b, 0);
+    const put = {};
+    for (const c of Object.keys(target)) put[c] = gapSum > 0 ? (gap[c] / gapSum) * amount : (target[c] / tsum) * amount;
+    return put;
+  }
+  function monthsToTarget(current, target, monthly, tol = 0.02) {
+    const cur = { ...current }, tsum = Object.values(target).reduce((a, b) => a + b, 0) || 1;
+    for (let m = 0; m <= 240; m++) {
+      const tot = Object.values(cur).reduce((a, b) => a + b, 0);
+      const off = tot ? Math.max(...Object.keys(target).map((c) => Math.abs((cur[c] || 0) / tot - target[c] / tsum))) : 1;
+      if (off <= tol) return m;
+      if (!monthly) return null;
+      const put = steer(cur, target, monthly);
+      for (const c of Object.keys(put)) cur[c] = (cur[c] || 0) + put[c];
+    }
+    return null;
+  }
+
   function emptyState() {
-    return { version: 2, mfTx: [], sips: [], stocks: [], others: [], goals: [], cache: { nav: {}, prices: {} }, settings: { theme: 'light' } };
+    return { version: 2, mfTx: [], sips: [], stocks: [], others: [], goals: [], snapshots: {}, journal: [], cache: { nav: {}, prices: {} }, settings: { theme: 'light', sipConfirmMigrated: true } };
   }
   function migrate(s) {
     const e = emptyState();
     if (!s || typeof s !== 'object') return e;
+    if (s.mfTx && !(s.settings && s.settings.sipConfirmMigrated)) {
+      // instalments added before the SIP-confirmation check existed are treated as already confirmed
+      s.mfTx.forEach((t) => { if (t.source === 'sip') t.confirmed = true; });
+      s.settings = { ...(s.settings || {}), sipConfirmMigrated: true };
+    }
     return {
       ...e, ...s, version: 2,
-      mfTx: s.mfTx || [], sips: s.sips || [], stocks: s.stocks || [], others: s.others || [], goals: s.goals || [],
+      mfTx: s.mfTx || [], sips: s.sips || [], stocks: s.stocks || [], others: s.others || [], goals: s.goals || [], snapshots: s.snapshots || {}, journal: s.journal || [],
       cache: { nav: s.cache?.nav || {}, prices: s.cache?.prices || {} },
       settings: { ...e.settings, ...(s.settings || {}) },
     };
@@ -424,7 +509,7 @@
     toISO, parseISO, todayISO, addDays, addYears, daysBetween, uid, round,
     navOnOrAfter, navOnOrBefore, sipDueDates, nextSipDate, pendingSipTransactions,
     xirr, cagr, drawdown, fifo, bucketOf, mfHoldings, stockHoldings, otherHoldings, summary,
-    mfSeries, benchmarkCompare, fyRange, applyCas, fundHouse, assetValues, annuity, goalStatus, linkedShare, emergencyCover, sipFutureValue, emptyState, migrate,
+    mfSeries, benchmarkCompare, fyRange, applyCas, fundHouse, CLASSES, classOf, mixNow, steer, monthsToTarget, realisedAll, monthReview, monthEnd, assetValues, annuity, goalStatus, linkedShare, emergencyCover, sipFutureValue, emptyState, migrate,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = Core;
   else root.Core = Core;

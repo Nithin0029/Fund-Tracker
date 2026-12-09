@@ -213,6 +213,12 @@ ipcMain.handle('backup:import', async () => {
   if (canceled || !filePaths.length) return null;
   return JSON.parse(await fsp.readFile(filePaths[0], 'utf8'));
 });
+ipcMain.handle('file:saveText', async (_e, name, content, ext = 'csv') => {
+  const { canceled, filePath } = await dialog.showSaveDialog(win, { title: 'Save', defaultPath: name, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
+  if (canceled || !filePath) return false;
+  await fsp.writeFile(filePath, '\ufeff' + content, 'utf8'); // BOM so Excel reads ₹ and Indian names correctly
+  return filePath;
+});
 ipcMain.handle('data:openFolder', async () => { await fsp.mkdir(dataDir(), { recursive: true }); shell.openPath(dataDir()); });
 
 // Only one copy of the app at a time (needed so an update can replace the running app cleanly).

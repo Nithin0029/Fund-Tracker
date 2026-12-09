@@ -59,3 +59,38 @@ assert(an.benchCompare.value > 0);
   assert.equal(C.goalStatus({ id: 'y', name: 'y', target: 1000, by: '2026-12-01', ret: 0, links: {} }, g2, sm2, '2026-12-09').status, 'overdue');
 }
 console.log('all tests passed');
+{
+  const r = C.realisedAll(s);
+  assert(r.length > 0 && r.every((x) => x.term === 'Long-term'));
+  const mr = C.monthReview(s, { '1': hist }, '2026-06', '2026-12-05');
+  assert(mr.tookOut === 5000 && mr.putIn === 3000, JSON.stringify({ i: mr.putIn, o: mr.tookOut }));
+  // value change = money in - money out + market move
+  assert(Math.abs(mr.change - (mr.putIn - mr.tookOut + mr.market)) < 1e-6);
+  assert(mr.market > 0);
+  console.log('report tests passed');
+}
+{
+  const cur = { A: 800, B: 200 }, tgt = { A: 50, B: 50 };
+  const put = C.steer(cur, tgt, 1000);
+  assert(Math.abs(put.A + put.B - 1000) < 1e-6);
+  assert(Math.abs(put.A - 200) < 1e-6 && Math.abs(put.B - 800) < 1e-6, JSON.stringify(put)); // lands exactly on 50/50
+  const put2 = C.steer({ A: 500, B: 500 }, tgt, 100); assert(Math.abs(put2.A - 50) < 1e-6);
+  const m = C.monthsToTarget({ A: 8000, B: 2000 }, tgt, 1000); assert(m === 6, 'months ' + m);
+  assert.equal(C.monthsToTarget({ A: 8000, B: 2000 }, tgt, 0), null);
+  console.log('mix tests passed');
+}
+{
+  // month-start value must be exact even with sparse series sampling
+  const long = C.emptyState(); const h9 = []; let n = 10;
+  for (let d = new Date(2017, 0, 2); d <= new Date(2026, 11, 4); d.setDate(d.getDate() + 1)) { if (d.getDay() % 6 === 0) continue; n *= 1.0004; h9.push([C.toISO(d), +n.toFixed(4)]); }
+  long.sips.push({ id: 'z', schemeCode: '9', schemeName: 'Z', amount: 1000, day: 28, startDate: '2017-01-28', endDate: null, skipped: [] });
+  long.mfTx.push(...C.pendingSipTransactions(long, { '9': h9 }, '2026-12-05'));
+  const mr = C.monthReview(long, { '9': h9 }, '2026-10', '2026-12-05');
+  const units = long.mfTx.filter((t) => t.date <= '2026-09-30').reduce((a, t) => a + t.units, 0);
+  const exact = units * C.navOnOrBefore(h9, '2026-09-30').nav;
+  assert(Math.abs(mr.startValue - exact) < 1, `start ${mr.startValue} vs ${exact}`);
+  // new installs never get their SIP rows auto-confirmed by migrate()
+  const fresh = C.migrate(null); fresh.mfTx.push({ source: 'sip' });
+  assert(!C.migrate(JSON.parse(JSON.stringify(fresh))).mfTx[0].confirmed);
+  console.log('review fixes verified');
+}

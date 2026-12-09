@@ -39,7 +39,7 @@
     const funds = mf.map((h) => {
       const hist = histories[h.schemeCode];
       // compare each fund with the index of its own category (falls back to the Nifty 50)
-      const own = benches[h.bucket] && benches[h.bucket].hist ? benches[h.bucket] : bench;
+      const own = benches[h.bucket]?.hist?.length ? benches[h.bucket] : bench;
       const ix = own?.hist ? { label: own.label || 'Nifty 50', r1: C.cagr(own.hist, 1), r3: C.cagr(own.hist, 3), r5: C.cagr(own.hist, 5) } : null;
       const bxFlows = own?.hist ? C.benchmarkCompare({ mfTx: state.mfTx.filter((t) => t.schemeCode === h.schemeCode) }, own.hist, today) : null;
       return { ...h, r1: C.cagr(hist, 1), r3: C.cagr(hist, 3), r5: C.cagr(hist, 5), dd: C.drawdown(hist), ix, ixSame: bxFlows };
