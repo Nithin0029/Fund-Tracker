@@ -4,10 +4,12 @@
   const C = typeof module !== 'undefined' && module.exports ? require('./core.js') : root.Core;
   const LTCG_EXEMPT = 125000, LTCG_RATE = 0.125, STCG_RATE = 0.2;
 
-  const inr = (n) => '₹' + Math.round(n).toLocaleString('en-IN');
+  let MASK = false;
+  const inr = (n) => (MASK ? '₹ ••••' : '₹' + Math.round(n).toLocaleString('en-IN'));
   const pc = (n, dp = 1) => (n * 100).toFixed(dp) + '%';
 
-  function analyze({ state, sum, histories, bench, today = C.todayISO() }) {
+  function analyze({ state, sum, histories, bench, today = C.todayISO(), privacy = false }) {
+    MASK = !!privacy;
     const checks = [];
     const push = (level, title, body) => checks.push({ level, title, body });
     const mf = sum.mf;
@@ -85,6 +87,20 @@
     const top = [...sum.mf.map((h) => ({ n: short(h.schemeName), v: h.value })), ...sum.st.map((h) => ({ n: h.name || h.symbol, v: h.value })), ...sum.ot.map((h) => ({ n: h.name, v: h.value }))].sort((a, b) => b.v - a.v);
     if (top.length > 1 && top[0].v / total > 0.5) push('info', `${top[0].n} is ${pc(top[0].v / total, 0)} of everything`, 'One holding drives most of your results. That is common early on and evens out as you add more.');
     for (const s of sum.st) if (total > 0 && s.value / total > 0.2) push('watch', `${s.name || s.symbol} is ${pc(s.value / total, 0)} of your portfolio`, 'A single company can fall sharply on its own news. Funds spread that risk across many companies.');
+
+    // 5b. Emergency fund
+    const goals = state.goals || [];
+    const em = goals.find((g) => g.kind === 'emergency');
+    if (!em && total > 0) push('info', 'No emergency fund set up', 'Keeping 3 to 6 months of expenses somewhere safe means a surprise bill never forces you to sell funds during a fall. Set it up on the Goals page.');
+    else if (em && state.settings.monthlyExpense) {
+      const cov = C.emergencyCover(state, sum, today);
+      if (cov && cov.months < 3) push('watch', `Emergency fund covers ${cov.months.toFixed(1)} months`, `The aim is ${cov.targetMonths} months (${inr(cov.status.target)}). Building this first protects your SIPs: you won't need to stop or sell them when something unexpected comes up.`);
+      else if (cov) push('good', `Emergency fund covers ${cov.months.toFixed(1)} months`, cov.months >= cov.targetMonths ? 'Target reached. New savings can go to your other goals.' : `On the way to ${cov.targetMonths} months.`);
+    }
+    for (const g of goals.filter((x) => x.kind !== 'emergency')) {
+      const st = C.goalStatus(g, state, sum, today);
+      if (st.status === 'behind') push('watch', `"${g.name}" is behind`, `Expected ${inr(st.projected)} by ${g.by.slice(0, 7)} against ${inr(st.target)}. About ${inr(st.gapMonthly)} more a month would close the gap.`);
+    }
 
     // 6. Housekeeping
     for (const o of state.others) {

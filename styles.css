@@ -350,3 +350,25 @@ table.mini td:first-child { max-width: 180px; white-space: nowrap; overflow: hid
 .badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--pos); }
 .tile h2 .seg, .tile h2 .link { font-family: "Plex", "Segoe UI", sans-serif; }
 .modal-head h3 .small { font-family: "Plex", "Segoe UI", sans-serif; }
+
+/* goals */
+.goal-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr)); gap: 16px; }
+.tile.goal { padding: 18px 20px; gap: 10px; }
+.g-top { display: flex; justify-content: space-between; align-items: center; }
+.g-top h2 { margin: 0; font-size: 20px; }
+.g-nums { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.g-nums .big { font-size: 26px; font-weight: 500; letter-spacing: -.02em; }
+.g-bar { height: 8px; background: var(--surface-2); border-radius: 4px; overflow: hidden; }
+.g-bar i { display: block; height: 100%; background: var(--accent); border-radius: 4px; }
+.g-meta { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; font-size: 13px; }
+.g-meta > div { display: grid; gap: 2px; } .g-meta b { font-weight: 500; }
+.g-note { font-size: 13px; padding: 8px 10px; border-radius: 7px; background: var(--chip-review); color: var(--chip-review-ink); }
+.g-note.ok { background: var(--chip-keep); color: var(--chip-keep-ink); }
+.g-links { display: flex; flex-wrap: wrap; gap: 6px; }
+.g-links span { font-size: 12px; border: 1px solid var(--line); border-radius: 99px; padding: 2px 9px; color: var(--ink-2); }
+.link-list { border: 1px solid var(--line); border-radius: 8px; max-height: 220px; overflow-y: auto; }
+.link-list .lr { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 7px 10px; border-top: 1px solid var(--line); font-size: 13px; }
+.link-list .lr:first-child { border-top: 0; }
+.pctin { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); }
+.pctin input { width: 64px; padding: 4px 6px !important; text-align: right; }
+.check-row { display: flex !important; align-items: center; gap: 8px; align-self: end; padding-bottom: 8px; grid-template-columns: none !important; }

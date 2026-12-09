@@ -29,12 +29,13 @@ const ICONS = {
   chev: '<polyline points="9 18 15 12 9 6"/>',
   eye: '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>',
   eyeoff: '<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/>',
+  goals: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
   upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
 };
 const icon = (n) => `<svg class="i" viewBox="0 0 24 24">${ICONS[n]}</svg>`;
 
 const NAV = [
-  ['dashboard', 'Portfolio'], ['funds', 'Mutual funds'], ['sips', 'SIPs'], ['stocks', 'Stocks'],
+  ['dashboard', 'Portfolio'], ['goals', 'Goals'], ['funds', 'Mutual funds'], ['sips', 'SIPs'], ['stocks', 'Stocks'],
   ['others', 'Gold & other'], ['analyzer', 'Analyzer'], ['settings', 'Settings'],
 ];
 
@@ -262,7 +263,7 @@ const segHTML = (opts, cur, attr) => `<div class="seg">${opts.map((o) => `<butto
 // ---------- render ----------
 let lastSum = null;
 function render() {
-  const counts = { funds: Core.mfHoldings(state, hist).length, sips: state.sips.filter((s) => !s.endDate).length, stocks: state.stocks.length, others: state.others.length };
+  const counts = { goals: (state.goals || []).length, funds: Core.mfHoldings(state, hist).length, sips: state.sips.filter((s) => !s.endDate).length, stocks: state.stocks.length, others: state.others.length };
   $('#nav').innerHTML = NAV.map(([k, label]) => `<button data-view="${k}" class="${k === view ? 'active' : ''}">${icon(k)}${label}${counts[k] ? `<span class="count">${counts[k]}</span>` : ''}</button>`).join('');
   $$('#nav button').forEach((b) => (b.onclick = () => { view = b.dataset.view; render(); $('#main').scrollTop = 0; }));
   const lr = state.settings.lastRefresh;
@@ -288,7 +289,7 @@ const VIEWS = {
         <div style="font-size:16px;color:var(--ink);font-weight:500">Start with your SIPs</div>
         <div style="margin-top:6px">Add each SIP with the date of its first instalment. Every past month is filled in for you.</div>
         <div class="actions" style="justify-content:center;margin-top:14px"><button class="btn" data-act="import-cas">${icon('upload')}Import CAS statement</button><button class="btn primary" data-act="add-sip">${icon('plus')}Add a SIP</button></div></div></div>`;
-    const an = Analyzer.analyze({ state, sum: s, histories: hist, bench });
+    const an = Analyzer.analyze({ state, sum: s, histories: hist, bench, privacy: priv() });
     // allocation by category across everything
     const cat = {};
     s.mf.forEach((h) => { cat[h.bucket] = (cat[h.bucket] || 0) + h.value; });
@@ -334,6 +335,39 @@ const VIEWS = {
         <div class="tile"><h2>Portfolio history ${segHTML(['6M', '1Y', '3Y', 'All'], ui.range === '3M' ? '6M' : ui.range, 'data-range')}</h2><div class="chart" id="growthChart"></div></div>
       </div>
     </div>`;
+  },
+
+  goals() {
+    const s = lastSum, goals = state.goals || [];
+    const hasEm = goals.some((g) => g.kind === 'emergency');
+    const sts = goals.map((g) => Core.goalStatus(g, state, s));
+    const chip = { 'on-track': ['On track', 'keep'], behind: ['Behind', 'review'], reached: ['Reached', 'keep'], overdue: ['Date passed', 'exit'] };
+    const card = (st) => {
+      const g = st.goal, [lab, c] = chip[st.status];
+      return `<div class="tile goal">
+        <div class="g-top"><h2>${esc(g.name)}</h2><span class="chip ${c}" style="cursor:default">${lab}</span></div>
+        <div class="g-nums"><span class="big">${inr(st.current)}</span><span class="muted">of ${inr(st.target)}${g.inflation ? ' <span class="small">(today\'s ' + compact(g.target) + ' with inflation)</span>' : ''}</span></div>
+        <div class="g-bar"><i style="width:${(st.progress * 100).toFixed(1)}%"></i></div>
+        <div class="g-meta">
+          <div><span class="muted">Target date</span><b>${fmtDate(g.by, true)}${st.months > 0 ? ` · ${st.months} months` : ''}</b></div>
+          <div><span class="muted">Going in each month</span><b>${inr(st.monthly)}</b></div>
+          <div><span class="muted">Expected by then</span><b class="${st.projected >= st.target ? 'pos' : ''}">${inr(st.projected)}</b></div>
+        </div>
+        ${st.status === 'behind' ? `<div class="g-note">Add about <b>${inr(Math.ceil(st.gapMonthly / 100) * 100)}</b> a month to reach it on time${g.kind === 'emergency' ? '' : ', or move the date later'}.</div>` : ''}
+        ${st.status === 'on-track' ? `<div class="g-note ok">At ${g.ret ?? 10}% a year you should get there on time.</div>` : ''}
+        ${st.status === 'reached' ? `<div class="g-note ok">Done. Money linked beyond this is free for other goals.</div>` : ''}
+        <div class="g-links">${st.parts.map((p) => `<span>${esc(short(p.name))}${p.share < 1 ? ` · ${Math.round(p.share * 100)}%` : ''}</span>`).join('') || `<span class="muted">${st.monthly ? 'SIPs linked, no holdings yet' : 'No holdings linked yet'}</span>`}</div>
+        <div class="row-actions" style="justify-content:flex-end;margin-top:auto"><button class="icon-btn" data-act="edit-goal" data-id="${g.id}" title="Edit">${icon('edit')}</button><button class="icon-btn" data-act="del-goal" data-id="${g.id}" title="Delete">${icon('trash')}</button></div>
+      </div>`;
+    };
+    return `
+    <div class="head"><div><h1>Goals</h1><div class="sub">Link your holdings and SIPs to what the money is for, and see if you're on track</div></div>
+      <div class="actions">${hasEm ? '' : `<button class="btn" data-act="add-emergency">Emergency fund</button>`}<button class="btn primary" data-act="add-goal">${icon('plus')}New goal</button></div></div>
+    ${hasEm ? '' : `<div class="panel" style="margin-bottom:16px"><div class="panel-head"><h2>Start with an emergency fund</h2></div>
+      <p class="muted" style="margin:0 0 12px">Money for a surprise bill or a gap in income, kept somewhere safe and quick to withdraw (savings account, FD, liquid fund), not in equity. Most guides suggest 3 to 6 months of expenses.</p>
+      <button class="btn primary" data-act="add-emergency">Set it up</button></div>`}
+    ${goals.length ? `<div class="goal-grid">${sts.map(card).join('')}</div>` : `<div class="panel"><div class="empty">No goals yet. Try "New laptop by 2028" or "₹10 lakh by 30".</div></div>`}
+    <p class="disclaimer">Projections assume the yearly return you set for each goal and that your SIPs continue. Markets don't move in straight lines, so treat these as a guide.</p>`;
   },
 
   funds() {
@@ -398,7 +432,7 @@ const VIEWS = {
 
   analyzer() {
     const s = lastSum;
-    const an = Analyzer.analyze({ state, sum: s, histories: hist, bench });
+    const an = Analyzer.analyze({ state, sum: s, histories: hist, bench, privacy: priv() });
     const mfVal = s.mf.reduce((a, h) => a + h.value, 0);
     const bc = an.benchCompare, mx = bc ? Math.max(mfVal, bc.value, 1) : 1;
     const t = an.tax;
@@ -522,6 +556,15 @@ async function act(a, d) {
   switch (a) {
     case 'add-mf': return formMfTx(d.type || 'buy');
     case 'import-cas': return importCas();
+    case 'add-goal': return formGoal();
+    case 'add-emergency': return formGoal(null, true);
+    case 'edit-goal': return formGoal((state.goals || []).find((g) => g.id === d.id));
+    case 'del-goal': {
+      const g = state.goals.find((x) => x.id === d.id);
+      if (!g) return;
+      if (!(await confirmBox(`Delete the goal "${g.name}"? Your holdings are not touched.`, 'Delete goal', true))) return;
+      state.goals = state.goals.filter((x) => x !== g); save(); return render();
+    }
     case 'privacy': return setPrivacy(!priv());
     case 'add-sip': return formSip();
     case 'edit-sip': return formSip(find(state.sips));
@@ -803,6 +846,61 @@ function formSwitchFund(code, name) {
   });
 }
 
+function formGoal(ex, emergency = false) {
+  const em = emergency || ex?.kind === 'emergency';
+  const g = ex || { id: null, kind: em ? 'emergency' : 'custom', name: em ? 'Emergency fund' : '', target: 0, by: Core.addYears(Core.todayISO(), em ? 1 : 3), ret: em ? 6 : 10, inflation: !em, inflationRate: 6, extraMonthly: 0, months: 6, links: {} };
+  const vals = Core.assetValues(lastSum);
+  const used = Core.linkedShare((state.goals || []).filter((x) => x.id !== g.id));
+  const keys = Object.keys(vals).sort((a, b) => {
+    const safe = (k) => /Debt|Fixed|Savings|Liquid|PPF|Bonds/i.test(vals[k].bucket + ' ' + vals[k].kind) ? 0 : 1;
+    return em ? safe(a) - safe(b) : vals[b].value - vals[a].value;
+  });
+  openModal(ex ? `Edit ${esc(g.name)}` : em ? 'Emergency fund' : 'New goal', `
+    <div class="form">
+      ${em ? `<div class="two"><label>Your monthly expenses (₹)<input type="number" name="exp" min="0" step="500" value="${state.settings.monthlyExpense || ''}" placeholder="Rent, food, travel, bills"/></label>
+        <label>Months to cover<select name="months">${[3, 6, 9, 12].map((m) => `<option ${m === (g.months || 6) ? 'selected' : ''}>${m}</option>`).join('')}</select></label></div>
+        <div class="hint" id="emTarget"></div>`
+      : `<div class="two"><label>Goal<input name="name" value="${esc(g.name)}" placeholder="e.g. New laptop, Trip to Japan"/></label>
+        <label>Amount needed, in today's money (₹)<input type="number" name="target" min="0" step="1000" value="${g.target || ''}"/></label></div>`}
+      <div class="two"><label>${em ? 'Build it by' : 'Target date'}<input type="date" name="by" value="${g.by}" min="${Core.todayISO()}"/></label>
+        <label>Expected return a year (%)<input type="number" name="ret" min="0" max="20" step="0.5" value="${g.ret}"/></label></div>
+      <div class="two"><label>Extra saving each month, outside SIPs (₹)<input type="number" name="extra" min="0" step="500" value="${g.extraMonthly || 0}"/></label>
+        ${em ? '<div></div>' : `<label class="check-row"><input type="checkbox" name="infl" ${g.inflation ? 'checked' : ''}/> Adjust the target for 6% yearly inflation</label>`}</div>
+      <div class="hint">${em ? 'A safe return (savings account, FD or liquid fund) is about 3–7%. ' : 'Equity funds have often returned 10–12% a year over long periods; use less for goals under 5 years away. '}SIPs on linked funds count automatically.</div>
+      <div><div class="small" style="color:var(--ink-2);margin-bottom:6px">Holdings for this goal, and how much of each</div>
+        <div class="link-list">${keys.map((k) => {
+          const share = g.links?.[k] != null ? Math.round(g.links[k] * 100) : 0, other = Math.round((used[k] || 0) * 100);
+          return `<div class="lr"><span><span>${esc(short(vals[k].name))}</span><span class="small muted"> · ${esc(vals[k].kind)} · ${inr(vals[k].value)}${other ? ` · ${other}% in other goals` : ''}</span></span>
+            <span class="pctin"><input type="number" min="0" max="100" step="5" data-k="${k}" value="${share}"/>%</span></div>`;
+        }).join('') || '<div class="muted small">Add holdings first, then link them here.</div>'}</div></div>
+      <div class="foot"><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Save goal</button></div></div>`, (root) => {
+    $('[data-close]', root).onclick = closeModal;
+    const emT = () => { const e = parseFloat($('[name=exp]', root)?.value) || 0, m = +$('[name=months]', root)?.value; $('#emTarget', root).textContent = e ? `Target: ${inr(e * m)} (${m} × ${inr(e)})` : 'Enter your monthly expenses to set the target.'; };
+    if (em) { $('[name=exp]', root).oninput = emT; $('[name=months]', root).onchange = emT; emT(); }
+    $('[data-save]', root).onclick = () => {
+      const links = {};
+      let over = null;
+      $$('[data-k]', root).forEach((i) => { const v = Math.max(0, Math.min(100, parseFloat(i.value) || 0)); if (v) { links[i.dataset.k] = v / 100; if ((used[i.dataset.k] || 0) + v / 100 > 1.001) over = vals[i.dataset.k].name; } });
+      if (over) return toast(`More than 100% of ${short(over)} is linked across goals`, true);
+      const rec = { by: $('[name=by]', root).value, ret: parseFloat($('[name=ret]', root).value) || 0, extraMonthly: parseFloat($('[name=extra]', root).value) || 0, links };
+      if (em) {
+        const e = parseFloat($('[name=exp]', root).value) || 0, m = +$('[name=months]', root).value;
+        if (!e) return toast('Enter your monthly expenses', true);
+        state.settings.monthlyExpense = e;
+        Object.assign(rec, { kind: 'emergency', name: 'Emergency fund', months: m, target: e * m, inflation: false });
+      } else {
+        const name = $('[name=name]', root).value.trim(), target = parseFloat($('[name=target]', root).value);
+        if (!name || !(target > 0)) return toast('Give the goal a name and an amount', true);
+        Object.assign(rec, { kind: 'custom', name, target, inflation: $('[name=infl]', root).checked, inflationRate: 6 });
+      }
+      if (!rec.by) return toast('Pick a date', true);
+      state.goals ||= [];
+      if (ex) Object.assign(ex, rec); else state.goals.push({ id: Core.uid(), ...rec });
+      save(); closeModal(); view = 'goals'; render(); toast('Goal saved');
+    };
+  });
+}
+
 function formStock(ex = {}) {
   const editing = !!ex.id;
   const [base, suffix] = (ex.symbol || '').split('.');
@@ -831,7 +929,7 @@ function formStock(ex = {}) {
 
 function formOther(ex = {}) {
   const editing = !!ex.id;
-  const cats = ['Gold', 'Silver', 'Fixed deposit', 'Bonds', 'PPF / EPF', 'Crypto', 'Real estate', 'Other'];
+  const cats = ['Gold', 'Silver', 'Savings account', 'Fixed deposit', 'Liquid fund', 'Bonds', 'PPF / EPF', 'Crypto', 'Real estate', 'Other'];
   openModal(editing ? `Update ${esc(ex.name)}` : 'Add investment', `
     <div class="form">
       <div class="two"><label>Name<input name="name" value="${esc(ex.name || '')}" placeholder="e.g. Digital gold"/></label>

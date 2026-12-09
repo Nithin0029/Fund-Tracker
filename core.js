@@ -344,15 +344,77 @@
     return m ? m[1] : String(name).split(' ').slice(0, 2).join(' ');
   }
 
+  // ---------- goals ----------
+  // asset keys: 'mf:<schemeCode>', 'st:<id>', 'ot:<id>'
+  function assetValues(sum) {
+    const v = {};
+    sum.mf.forEach((h) => { v['mf:' + h.schemeCode] = { value: h.value, name: h.schemeName, kind: 'Mutual fund', bucket: h.bucket }; });
+    sum.st.forEach((h) => { v['st:' + h.id] = { value: h.value, name: h.name || h.symbol, kind: 'Stock', bucket: 'Stocks' }; });
+    sum.ot.forEach((h) => { v['ot:' + h.id] = { value: h.value, name: h.name, kind: h.category, bucket: h.category }; });
+    return v;
+  }
+  // future value of a monthly SIP for n months at annual rate r (start-of-month contributions)
+  function annuity(monthly, months, r) {
+    const m = Math.pow(1 + r, 1 / 12) - 1;
+    if (months <= 0) return 0;
+    if (Math.abs(m) < 1e-9) return monthly * months;
+    return monthly * ((Math.pow(1 + m, months) - 1) / m) * (1 + m);
+  }
+  function goalStatus(goal, state, sum, today = todayISO()) {
+    const vals = assetValues(sum);
+    const links = goal.links || {};
+    let current = 0, monthly = 0;
+    const parts = [];
+    for (const [key, frac] of Object.entries(links)) {
+      const f = Math.max(0, Math.min(1, frac || 0));
+      if (!f) continue;
+      const a = vals[key];
+      if (a) { current += a.value * f; parts.push({ key, name: a.name, kind: a.kind, value: a.value * f, share: f }); }
+      if (key.startsWith('mf:')) {
+        const code = key.slice(3);
+        monthly += state.sips.filter((x) => x.schemeCode === code && !x.endDate).reduce((s, x) => s + x.amount, 0) * f;
+      }
+    }
+    monthly += goal.extraMonthly || 0;
+    const r = (goal.ret ?? 10) / 100;
+    const days = daysBetween(today, goal.by);
+    const months = days < 0 ? 0 : Math.max(1, Math.ceil(days / 30.44));
+    const years = months / 12;
+    const target = goal.inflation ? goal.target * Math.pow(1 + (goal.inflationRate ?? 6) / 100, years) : goal.target;
+    const growth = Math.pow(1 + r, years);
+    const projected = current * growth + annuity(monthly, months, r);
+    const af = annuity(1, months, r);
+    const needMonthly = months > 0 ? Math.max(0, (target - current * growth) / af) : Math.max(0, target - current);
+    const progress = target > 0 ? Math.min(1, current / target) : 0;
+    let status = 'on-track';
+    if (current >= target) status = 'reached';
+    else if (days < 0) status = 'overdue';
+    else if (projected < target * 0.97) status = 'behind';
+    return { goal, current, monthly, target, months, projected, needMonthly, gapMonthly: Math.max(0, needMonthly - monthly), progress, status, parts };
+  }
+  // how much of each asset is already promised to goals (to warn about double counting)
+  function linkedShare(goals) {
+    const out = {};
+    for (const g of goals || []) for (const [k, f] of Object.entries(g.links || {})) out[k] = (out[k] || 0) + (f || 0);
+    return out;
+  }
+  function emergencyCover(state, sum, today = todayISO()) {
+    const exp = state.settings.monthlyExpense || 0;
+    const g = (state.goals || []).find((x) => x.kind === 'emergency');
+    if (!exp || !g) return null;
+    const st = goalStatus(g, state, sum, today);
+    return { months: st.current / exp, targetMonths: g.months || 6, status: st };
+  }
+
   function emptyState() {
-    return { version: 2, mfTx: [], sips: [], stocks: [], others: [], cache: { nav: {}, prices: {} }, settings: { theme: 'light' } };
+    return { version: 2, mfTx: [], sips: [], stocks: [], others: [], goals: [], cache: { nav: {}, prices: {} }, settings: { theme: 'light' } };
   }
   function migrate(s) {
     const e = emptyState();
     if (!s || typeof s !== 'object') return e;
     return {
       ...e, ...s, version: 2,
-      mfTx: s.mfTx || [], sips: s.sips || [], stocks: s.stocks || [], others: s.others || [],
+      mfTx: s.mfTx || [], sips: s.sips || [], stocks: s.stocks || [], others: s.others || [], goals: s.goals || [],
       cache: { nav: s.cache?.nav || {}, prices: s.cache?.prices || {} },
       settings: { ...e.settings, ...(s.settings || {}) },
     };
@@ -362,7 +424,7 @@
     toISO, parseISO, todayISO, addDays, addYears, daysBetween, uid, round,
     navOnOrAfter, navOnOrBefore, sipDueDates, nextSipDate, pendingSipTransactions,
     xirr, cagr, drawdown, fifo, bucketOf, mfHoldings, stockHoldings, otherHoldings, summary,
-    mfSeries, benchmarkCompare, fyRange, applyCas, fundHouse, sipFutureValue, emptyState, migrate,
+    mfSeries, benchmarkCompare, fyRange, applyCas, fundHouse, assetValues, annuity, goalStatus, linkedShare, emergencyCover, sipFutureValue, emptyState, migrate,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = Core;
   else root.Core = Core;

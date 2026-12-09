@@ -33,4 +33,29 @@ const an = A.analyze({ state: s, sum, histories: {'1':hist}, bench: { hist: benc
 console.log(an.checks.map(c => `[${c.level}] ${c.title}`).join('\n'));
 console.log('tax', JSON.stringify({ ...an.tax, soon: an.tax.soon.length, under1y: an.tax.under1y.length }));
 assert(an.benchCompare.value > 0);
+// goals
+{
+  const g = C.emptyState();
+  g.others.push({ id: 'fd', name: 'FD', category: 'Fixed deposit', invested: 30000, currentValue: 30000, date: '2026-01-01' });
+  g.settings.monthlyExpense = 10000;
+  g.goals.push({ id: 'e', kind: 'emergency', name: 'Emergency fund', months: 6, target: 60000, by: '2027-12-09', ret: 6, links: { 'ot:fd': 1 }, extraMonthly: 2000 });
+  const sm = C.summary(g, {}, '2026-12-09');
+  const st = C.goalStatus(g.goals[0], g, sm, '2026-12-09');
+  assert.equal(Math.round(st.current), 30000); assert.equal(st.months, 12);
+  // 30000*1.06 + ~24.7k of contributions ≈ 56.5k < 60k -> behind
+  assert.equal(st.status, 'behind', JSON.stringify(st));
+  // the extra needed must close the gap exactly
+  const fixed = C.goalStatus({ ...g.goals[0], extraMonthly: st.needMonthly }, g, sm, '2026-12-09');
+  assert(Math.abs(fixed.projected - 60000) < 1, 'needMonthly closes the gap: ' + fixed.projected);
+  assert.equal(Math.round(C.emergencyCover(g, sm).months), 3);
+  assert.equal(Math.round(C.annuity(1000, 12, 0)), 12000);
+}
+// goal due in 10 days is not 'overdue'
+{
+  const g2 = C.emptyState();
+  const sm2 = C.summary(g2, {}, '2026-12-09');
+  const st2 = C.goalStatus({ id: 'x', name: 'x', target: 1000, by: '2026-12-19', ret: 0, links: {}, extraMonthly: 0 }, g2, sm2, '2026-12-09');
+  assert.notEqual(st2.status, 'overdue'); assert.equal(st2.months, 1);
+  assert.equal(C.goalStatus({ id: 'y', name: 'y', target: 1000, by: '2026-12-01', ret: 0, links: {} }, g2, sm2, '2026-12-09').status, 'overdue');
+}
 console.log('all tests passed');
