@@ -370,8 +370,9 @@ const segHTML = (opts, cur, attr) => `<div class="seg">${opts.map((o) => `<butto
 let lastSum = null;
 function render() {
   const counts = { insurance: (state.policies || []).length, networth: (state.assets || []).length + (state.loans || []).length, goals: (state.goals || []).length, funds: Core.mfHoldings(state, hist).length, sips: state.sips.filter((s) => !s.endDate).length, stocks: state.stocks.length, others: state.others.length };
-  $('#nav').innerHTML = NAV.map(([k, label]) => `<button data-view="${k}" class="${k === view ? 'active' : ''}">${icon(k)}${label}${counts[k] ? `<span class="count">${counts[k]}</span>` : ''}</button>`).join('');
-  $$('#nav button').forEach((b) => (b.onclick = () => { view = b.dataset.view; render(); $('#main').scrollTop = 0; }));
+  $('#nav').innerHTML = `<button class="qs-btn" id="qsBtn"><span>Search</span><span class="kbd">Ctrl K</span></button>` + NAV.map(([k, label]) => `<button data-view="${k}" class="${k === view ? 'active' : ''}">${icon(k)}${label}${counts[k] ? `<span class="count">${counts[k]}</span>` : ''}</button>`).join('');
+  $$('#nav button[data-view]').forEach((b) => (b.onclick = () => { view = b.dataset.view; render(); $('#main').scrollTop = 0; }));
+  $('#qsBtn').onclick = quickSearch;
   const hcs = Core.dataHealth(state).filter((x) => x.level === 'warn').length;
   const hs = document.getElementById('healthLine');
   if (hs) { hs.className = 'side-btn health-line ' + (hcs ? 'warn' : 'ok'); hs.innerHTML = `<span class="dot"></span>${hcs ? hcs + ' data check' + (hcs > 1 ? 's' : '') + ' to review' : 'Data checks pass'}`; hs.onclick = () => { view = 'review'; render(); }; }
@@ -411,7 +412,18 @@ const VIEWS = {
     const perfRow = (r) => `<div class="perf" data-fund="${r.schemeCode}"><span>${esc(r.name)}</span><span class="${cls(r.gainPct)}">${pct(r.gainPct, 1)}</span></div>`;
     const lanes = [['keep', 'KEEP'], ['review', 'REVIEW'], ['exit', 'EXIT?']];
     const activeRules = (state.rules || []).filter((r) => !r.paused && (r.active || r.trigger?.type === 'none'));
+    const steps = [
+      ['Import your CAS so every number matches your statement', !!state.settings.lastCas, 'import-cas', null],
+      ['Set up an emergency fund goal', (state.goals || []).some((g) => g.kind === 'emergency'), 'add-emergency', null],
+      ['Add your bank balance, FDs, PPF/EPF or gold on Net worth', (state.assets || []).length > 0, null, 'networth'],
+      ['Turn on backups to a OneDrive or Google Drive folder', !!state.settings.backupDir, null, 'settings'],
+      ['Write one rule for when markets fall', (state.rules || []).length > 0, 'add-rule', null],
+    ];
+    const left = steps.filter((x) => !x[1]).length;
+    const checklist = !state.settings.hideChecklist && left ? `<div class="setup"><div class="setup-head"><b>Getting started</b><span class="small muted">${steps.length - left} of ${steps.length} done</span><button class="link small" data-act="hide-checklist">Hide</button></div>
+      <div class="setup-steps">${steps.map(([t, done, act, go]) => `<button class="step ${done ? 'done' : ''}" ${done ? 'disabled' : act ? `data-act="${act}"` : `data-go="${go}"`}><span class="tick">${done ? '✓' : ''}</span>${esc(t)}</button>`).join('')}</div></div>` : '';
     return `
+    ${checklist}
     ${activeRules.map((r) => `<div class="rule-banner"><div><div class="small">Your rule, written ${fmtDate(r.created, false)}${r.status?.now ? ' · ' + esc(r.status.now) : ''}</div><div class="rb-text">"${esc(r.text)}"</div></div><button class="btn" data-go="plan">Open</button></div>`).join('')}
     <div class="dash">
       <div class="dash-head">
@@ -961,6 +973,7 @@ async function act(a, d) {
     case 'export-ics': return exportIcs();
     case 'add-policy': return formPolicy();
     case 'add-rule': return formRule();
+    case 'hide-checklist': state.settings.hideChecklist = true; save(); return render();
     case 'edit-rule': return formRule(state.rules.find((x) => x.id === d.id));
     case 'pause-rule': { const r = state.rules.find((x) => x.id === d.id); if (r) { r.paused = !r.paused; save(); render(); } return; }
     case 'del-rule': { const r = state.rules.find((x) => x.id === d.id); if (!r || !(await confirmBox('Delete this rule?', 'Delete', true))) return; state.rules = state.rules.filter((x) => x !== r); save(); return render(); }
@@ -987,7 +1000,7 @@ async function act(a, d) {
       const n = (data.mfTx || []).length;
       if (!(await confirmBox(`Restore the backup from ${fmtDate(d.day)}? It has ${n} fund entries. Everything now in the app is replaced, but today's state is backed up first so you can undo.`, 'Restore', true))) return;
       if (!(await safetyCopy())) return;
-      const keep = (({ lastBackup, backupDir, autoBackup, theme, privacy, notify, notified, metalDuty }) => ({ lastBackup, backupDir, autoBackup, theme, privacy, notify, notified, metalDuty }))(state.settings);
+      const keep = (({ lastBackup, backupDir, autoBackup, theme, privacy, notify, notified, metalDuty, seenVersion, hideChecklist }) => ({ lastBackup, backupDir, autoBackup, theme, privacy, notify, notified, metalDuty, seenVersion, hideChecklist }))(state.settings);
       state = Core.migrate(data); Object.assign(state.settings, keep);
       save(); await loadCachedHistories(); render(); toast('Backup restored. A safety copy of what you had is in the backup list.'); return refreshAll({ quiet: true });
     }
@@ -1863,6 +1876,73 @@ function paintPrivacy() {
   b.classList.toggle('on', priv());
 }
 
+// ---------- what's new (shown once after an update) ----------
+const CHANGELOG = [
+  ['3.3', 'Find things faster', ['Press Ctrl+K to jump to any page, fund, asset or action.', 'A getting-started checklist on the Portfolio page.', 'This "What\'s new" note after each update.']],
+  ['3.2', 'Rules for hard times', ['Plan & journal → My rules: write what you\'ll do if markets fall; Money Hub shows your own words when it happens.', 'Net worth shows your mix across everything (equity, debt, gold, property, cash).', 'US stocks, priced in rupees.']],
+  ['3.1', 'Calendar and insurance', ['Calendar: every SIP, EMI, maturity, premium and tax deadline in one list, with export to Google Calendar.', 'Insurance: term, health and other policies with premium reminders.', 'How quickly you could reach your money in an emergency.']],
+  ['3.0', 'Your whole net worth', ['Net worth page: FDs, PPF/EPF, NSC/KVP, gold by grams at live prices, property, vehicles, cash and loans.', 'A "For my family" PDF listing where everything is.', 'Automatic daily backups with one-click restore, and a "can you trust these numbers?" check.']],
+  ['2.7', 'Monthly review and planning', ['Monthly review with a to-do list and one idea to learn.', 'Target mix that tells you where new money should go, and a decision journal.', 'CSV export and a capital-gains report for tax filing.']],
+  ['2.6', 'Fairer comparisons', ['Each fund is compared with an index fund for its own category.', 'SIP instalments marked "assumed" until a CAS confirms them.', 'Windows reminders and start-with-Windows.']],
+  ['2.5', 'Goals', ['Goals with on-track status, and an emergency fund measured in months of expenses.']],
+];
+const modalOpen = () => !$('#modal').classList.contains('hidden') || !$('#confirm').classList.contains('hidden');
+function whatsNew(force = false) {
+  if (!force && modalOpen()) { setTimeout(whatsNew, 5000); return; } // never replace a form the user is filling in
+  const seen = state.settings.seenVersion;
+  const hasData = state.mfTx.length || state.stocks.length || (state.assets || []).length || state.others.length;
+  window.api.version().then((v) => {
+    if (!force && (!hasData || seen === v)) { if (seen !== v) { state.settings.seenVersion = v; save(); } return; }
+    const newer = CHANGELOG.filter(([ver]) => force || !seen || cmpVer(ver, seen) > 0);
+    if (!newer.length) { state.settings.seenVersion = v; save(); return; }
+    openModal(`What's new in Money Hub ${esc(v)}`, `<div class="changelog">${newer.map(([ver, title, items]) => `<div><div class="small muted">Version ${ver}</div><h4>${esc(title)}</h4><ul>${items.map((i) => `<li>${esc(i)}</li>`).join('')}</ul></div>`).join('')}</div>
+      <div class="foot" style="margin-top:14px"><button class="btn primary" data-close>Got it</button></div>`, (root) => { $$('[data-close]', root).forEach((b) => (b.onclick = closeModal)); }, true);
+    state.settings.seenVersion = v; save();
+  });
+}
+const cmpVer = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); } return 0; };
+
+// ---------- quick search (Ctrl+K) ----------
+function quickSearch() {
+  const items = [
+    ...NAV.map(([k, l]) => ({ label: l, hint: 'Page', run: () => { view = k; render(); } })),
+    { label: 'Import CAS statement', hint: 'Action', run: () => importCas() },
+    { label: 'Add an asset', hint: 'Action', run: () => formAsset() },
+    { label: 'Add a loan', hint: 'Action', run: () => formLoan() },
+    { label: 'New SIP', hint: 'Action', run: () => formSip() },
+    { label: 'Add a purchase', hint: 'Action', run: () => formMfTx('buy') },
+    { label: 'Write a journal note', hint: 'Action', run: () => formNote() },
+    { label: 'Write a rule', hint: 'Action', run: () => formRule() },
+    { label: 'Add insurance policy', hint: 'Action', run: () => formPolicy() },
+    { label: 'New goal', hint: 'Action', run: () => formGoal() },
+    { label: 'Update prices', hint: 'Action', run: () => refreshAll() },
+    { label: 'Back up now', hint: 'Action', run: () => autoBackup(true).then((ok) => ok && toast('Backed up')) },
+    { label: 'Export capital gains report', hint: 'Action', run: () => exportGains() },
+    { label: 'Family info PDF', hint: 'Action', run: () => familySheet() },
+    { label: 'Toggle privacy mode', hint: 'Ctrl H', run: () => setPrivacy(!priv()) },
+    { label: "What's new", hint: 'Help', run: () => whatsNew(true) },
+    ...(lastSum?.mf || []).map((h) => ({ label: short(h.schemeName), hint: 'Fund', run: () => fundDetail(h.schemeCode) })),
+    ...(state.assets || []).map((a) => ({ label: a.name, hint: a.type, run: () => formAsset(a) })),
+    ...(state.goals || []).map((g) => ({ label: g.name, hint: 'Goal', run: () => { view = 'goals'; render(); } })),
+    ...state.stocks.map((x) => ({ label: x.name || x.symbol, hint: 'Stock', run: () => { view = 'stocks'; render(); } })),
+  ];
+  openModal('Go to…', `<div class="form"><input class="qs" placeholder="Type a page, fund, asset or action" autocomplete="off"/><div class="results qs-list"></div></div>`, (root) => {
+    const input = $('.qs', root), list = $('.qs-list', root); let sel = 0, shown = [];
+    const draw = () => {
+      const q = input.value.toLowerCase().trim();
+      shown = (q ? items.filter((i) => (i.label + ' ' + i.hint).toLowerCase().includes(q)) : items.slice(0, 12)).slice(0, 12);
+      sel = Math.min(sel, Math.max(0, shown.length - 1));
+      list.innerHTML = shown.map((i, k) => `<div data-k="${k}" class="${k === sel ? 'sel' : ''}"><span>${esc(i.label)}</span><span class="small muted" style="float:right">${esc(i.hint)}</span></div>`).join('') || '<div class="muted">Nothing found</div>';
+      $$('[data-k]', list).forEach((el) => (el.onmousedown = (e) => { e.preventDefault(); go(+el.dataset.k); }));
+    };
+    const go = (k) => { const it = shown[k]; if (!it) return; closeModal(); it.run(); };
+    input.oninput = () => { sel = 0; draw(); };
+    input.onkeydown = (e) => { if (e.key === 'ArrowDown') { sel = Math.min(sel + 1, shown.length - 1); draw(); e.preventDefault(); } if (e.key === 'ArrowUp') { sel = Math.max(sel - 1, 0); draw(); e.preventDefault(); } if (e.key === 'Enter') { go(sel); e.preventDefault(); } };
+    draw(); input.focus();
+  });
+}
+document.addEventListener('keydown', (e) => { if (e.ctrlKey && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); if (modalOpen()) return; quickSearch(); } });
+
 // ---------- auto-update ----------
 let upd = null;
 function paintUpdate(u) {
@@ -1920,6 +2000,7 @@ let rz; window.addEventListener('resize', () => { clearTimeout(rz); rz = setTime
   render();
   const stale = !state.settings.lastRefresh || Date.now() - state.settings.lastRefresh > 30 * 60 * 1000;
   if (stale) refreshAll({ quiet: true }); // 3. background: only what changed
+  setTimeout(() => whatsNew(), 1500);
   loadSchemes().catch(() => {});  // warm up fund search
   setTimeout(checkReminders, 20000);
   setInterval(() => { refreshAll({ quiet: true }).catch(() => {}).finally(checkReminders); }, 60 * 60 * 1000); // hourly while open
